@@ -1,0 +1,21 @@
+{
+  "hungerOver": 50,
+  "steps": [
+    {
+      "kind": "eat"
+    },
+    {
+      "kind": "craft",
+      "recipeId": "copper_bolt",
+      "batches": 20
+    },
+    {
+      "kind": "eat"
+    },
+    {
+      "kind": "craft",
+      "recipeId": "plank",
+      "batches": 100
+    }
+  ]
+}

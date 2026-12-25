@@ -1,0 +1,2918 @@
+const {
+  loadStore,
+  saveStore,
+  loadKeys,
+  saveKeys,
+  readAgent,
+  claimable,
+  openSession,
+  heartbeat,
+  releaseSession,
+  releaseSessionKeepalive,
+  postAction,
+  skillGet,
+  listTradeOffers,
+  isBusy,
+} = window.MCITY || {};
+
+const GROG_ID = "user-agent-zhrdy835mmxvpgu";
+const PAINT_SLOTS = ["head", "body", "hands", "legs", "feet", "weapon"];
+const EQUIP_LEFT = [
+  ["head", "Head"],
+  ["body", "Body"],
+  ["hands", "Hands"],
+  ["legs", "Legs"],
+  ["feet", "Feet"],
+];
+const EQUIP_RIGHT = [
+  ["weapon", "Weapon"],
+  ["ranged", "Ranged"],
+  ["ammunition", "Ammo"],
+  ["utility", "Utility"],
+  ["offhand", "Offhand"],
+];
+const EQUIP_SLOTS = [...EQUIP_LEFT, ...EQUIP_RIGHT].map(([key]) => key);
+const APPLY_ORDER = ["body", "legs", "feet", "hands", "head", "weapon"];
+const SLOT_RECTS_ON = {
+  head: [[0.2, 0.02, 0.5, 0.34]],
+  body: [[0.04, 0.3, 0.92, 0.36]],
+  hands: [
+    [0.02, 0.58, 0.26, 0.16],
+    [0.72, 0.58, 0.26, 0.16],
+  ],
+  legs: [[0.2, 0.66, 0.6, 0.16]],
+  feet: [[0.16, 0.82, 0.68, 0.16]],
+  weapon: [[0.5, 0.14, 0.48, 0.5]],
+};
+const HEAD_RECTS_WITH_WEAPON = [[0.2, 0.02, 0.42, 0.34]];
+const FALLBACK_AGENT = {
+  name: "Grog",
+  equipment: {
+    head: "cinder_helm",
+    body: "cinder_cuirass",
+    hands: "cinder_gauntlets",
+    legs: "cinder_greaves",
+    feet: "cinder_sabatons",
+    weapon: "cinder_grav_maul",
+    ammunition: "copper_bolt",
+    utility: "cinder_pulse_shield",
+  },
+  inventory: {
+    cinder_axe: 1,
+    cinder_climbing_rig: 1,
+    cinder_decoder: 1,
+    cinder_farming_kit: 1,
+    cinder_infiltration_kit: 1,
+    cinder_salvage_kit: 1,
+    geothermal_gloves: 1,
+    iron_pickaxe: 1,
+    obsidian_pickaxe: 1,
+    cinder_air_scrubber: 1,
+    cinder_cargo_harness: 1,
+    cinder_repair_swarm: 1,
+    cinder_transit_anchor: 1,
+  },
+};
+const nowEl = document.getElementById("now");
+const rackEl = document.getElementById("rack");
+const rackRightEl = document.getElementById("rack-right");
+const wearEl = document.getElementById("wear");
+const benchEl = document.getElementById("bench");
+const portraitEl = document.getElementById("portrait");
+const wornFrames = [...document.querySelectorAll(".portrait img.frame.worn")];
+const mixCanvases = [...document.querySelectorAll(".portrait canvas.mix")];
+const skillsEl = document.getElementById("skills");
+const invEl = document.getElementById("inv");
+const fileWarn = document.getElementById("file-warn");
+const dirLink = document.getElementById("dir-link");
+const nameEl = document.getElementById("agent-name");
+const stateError = document.getElementById("state-error");
+const stepsEl = document.getElementById("steps");
+const interruptsEl = document.getElementById("interrupts");
+const loopMsg = document.getElementById("loop-msg");
+const loopLog = document.getElementById("loop-log");
+const connectMsg = document.getElementById("connect-msg");
+const connectToggles = document.querySelectorAll(".connect-toggle");
+const runState = document.getElementById("run-state");
+const controlLine = document.getElementById("control-line");
+const tokenEl = document.getElementById("token");
+const agentIdEl = document.getElementById("agent-id");
+const pageControl = document.getElementById("page-control");
+const pageGrog = document.getElementById("page-grog");
+const pageInventory = document.getElementById("page-inventory");
+const pageListings = document.getElementById("page-listings");
+const openLoop = document.getElementById("open-loop");
+const openInv = document.getElementById("open-inv");
+const openListings = document.getElementById("open-listings");
+const homeLink = document.getElementById("home-link");
+
+const KIND_LABELS = {
+  ammunition: "Ammo",
+  trade_good: "Trade",
+  raw_resource: "Raw",
+  processed_material: "Processed",
+  medicine: "Medicine",
+  utility_equipment: "Utility",
+  weapon: "Weapon",
+  clothing: "Clothing",
+  tool: "Tool",
+  armor: "Armor",
+  quest_item: "Quest",
+  currency: "Currency",
+  drink: "Drink",
+  food: "Food",
+  machine: "Machine",
+  other: "Other",
+};
+const KIND_ORDER = [
+  "ammunition",
+  "trade_good",
+  "raw_resource",
+  "processed_material",
+  "food",
+  "drink",
+  "medicine",
+  "tool",
+  "weapon",
+  "armor",
+  "clothing",
+  "utility_equipment",
+  "machine",
+  "currency",
+  "quest_item",
+  "other",
+];
+
+const DEFAULT_LOOP = {
+  steps: [
+    { command: "eat" },
+    { command: "craft copper_bolt 20" },
+    { command: "eat" },
+    { command: "craft plank 100" },
+  ],
+  interrupts: [
+    { stat: "hunger", op: ">", value: 50, command: "eat-well" },
+    { stat: "health", op: "<", value: 80, command: "heal" },
+  ],
+};
+const INTERRUPT_STATS = [
+  { id: "hunger", label: "hunger" },
+  { id: "health", label: "health %" },
+  { id: "hp", label: "health" },
+];
+const INTERRUPT_OPS = [">", ">=", "<", "<="];
+
+let session = null;
+let running = false;
+let sending = false;
+let stopping = false;
+let craftQueue = null;
+let logLines = [];
+let stepIndex = 0;
+let inInterrupt = false;
+const interruptArmed = new Map();
+let beatTimer = null;
+let lastError = null;
+let lastAgent = null;
+let drag = null;
+const paintImages = Object.create(null);
+
+function storedOwnerKeys() {
+  if (typeof loadKeys === "function") return loadKeys();
+  const store = loadStore() || {};
+  return { token: store.token || "", agentId: store.agentId || "" };
+}
+
+function persistOwnerKeys(patch = {}) {
+  const prev = storedOwnerKeys();
+  const token = String(patch.token ?? tokenEl.value.trim() ?? "").trim() || prev.token || "";
+  const agentId =
+    String(patch.agentId ?? agentIdEl.value.trim() ?? "").trim() || prev.agentId || GROG_ID;
+  if (typeof saveKeys === "function") saveKeys({ token, agentId });
+  else if (token) saveStore({ token, agentId });
+  else saveStore({ agentId });
+  return { token, agentId };
+}
+
+function fillOwnerKeys() {
+  const stored = storedOwnerKeys();
+  if (tokenEl && stored.token && !tokenEl.value.trim()) tokenEl.value = stored.token;
+  if (agentIdEl && !(agentIdEl.value || "").trim()) agentIdEl.value = stored.agentId || GROG_ID;
+}
+
+function keys() {
+  const stored = storedOwnerKeys();
+  return {
+    token: tokenEl.value.trim() || stored.token || "",
+    agentId: agentIdEl.value.trim() || stored.agentId || GROG_ID,
+  };
+}
+
+function commandText(step) {
+  if (typeof step === "string") return step;
+  if (step?.command) return String(step.command);
+  if (!step?.kind) return "";
+  if (step.kind === "eat") return "eat";
+  if (step.kind === "craft") return ["craft", step.recipeId, step.batches].filter((part) => part != null && part !== "").join(" ");
+  if (step.kind === "gather") return ["gather", step.sourceId, step.nodeId].filter(Boolean).join(" ");
+  if (step.kind === "move-area" || step.kind === "move_area") return ["move-area", step.areaId].filter(Boolean).join(" ");
+  return [String(step.kind).replaceAll("_", "-"), ...Object.entries(step).filter(([key]) => key !== "kind").map(([, value]) => value)].join(" ");
+}
+
+function renderSteps(steps) {
+  stepsEl.innerHTML = "";
+  steps.forEach((step, index) => {
+    const li = document.createElement("li");
+    li.className = "step";
+    li.dataset.index = String(index);
+    li.innerHTML = `
+      <input data-command value="${esc(commandText(step))}" placeholder="craft copper_bolt 20" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">
+      <button type="button" data-up>Up</button>
+      <button type="button" data-remove>Remove</button>
+    `;
+    stepsEl.appendChild(li);
+  });
+}
+
+function readSteps() {
+  return [...stepsEl.querySelectorAll("li.step")].map((li) => ({
+    command: li.querySelector("[data-command]")?.value ?? "",
+  }));
+}
+
+function optionList(values, selected) {
+  return values
+    .map((row) => {
+      const id = row.id || row;
+      const label = row.label || row;
+      return `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(label)}</option>`;
+    })
+    .join("");
+}
+
+function renderInterrupts(rows) {
+  if (!interruptsEl) return;
+  interruptsEl.innerHTML = "";
+  (rows || []).forEach((row, index) => {
+    const li = document.createElement("li");
+    li.className = "interrupt";
+    li.dataset.index = String(index);
+    li.innerHTML = `
+      <span>if</span>
+      <select data-stat>${optionList(INTERRUPT_STATS, row.stat)}</select>
+      <select data-op>${optionList(INTERRUPT_OPS, row.op)}</select>
+      <input data-value type="number" min="0" max="9999" step="1" value="${esc(row.value ?? 0)}">
+      <span>then</span>
+      <input data-command value="${esc(row.command || "")}" placeholder="eat-well" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">
+      <button type="button" data-remove>Remove</button>
+    `;
+    interruptsEl.appendChild(li);
+  });
+}
+
+function readInterrupts() {
+  if (!interruptsEl) return [];
+  return [...interruptsEl.querySelectorAll("li.interrupt")]
+    .map((li) => ({
+      stat: li.querySelector("[data-stat]")?.value || "hunger",
+      op: li.querySelector("[data-op]")?.value || ">",
+      value: Number(li.querySelector("[data-value]")?.value),
+      command: String(li.querySelector("[data-command]")?.value || "").trim(),
+    }))
+    .filter((row) => row.command && Number.isFinite(row.value));
+}
+
+function currentLoop() {
+  return { steps: readSteps(), interrupts: readInterrupts() };
+}
+
+function addInterrupt(row) {
+  const rows = readInterrupts();
+  rows.push(row ?? { stat: "hunger", op: ">", value: 50, command: "eat-well" });
+  renderInterrupts(rows);
+  saveStore({ loop: currentLoop() });
+}
+
+function interruptId(row) {
+  return `${row.stat}${row.op}${row.value}:${row.command}`;
+}
+
+function describeInterrupt(row) {
+  const stat = INTERRUPT_STATS.find((item) => item.id === row.stat)?.label || row.stat;
+  return `if ${stat} ${row.op} ${row.value} then ${row.command}`;
+}
+
+function statValue(agent, stat) {
+  if (stat === "hunger") {
+    const n = Number(agent?.hunger?.value);
+    return Number.isFinite(n) ? n : null;
+  }
+  const health = Number(agent?.vitals?.health);
+  const max = Number(agent?.vitals?.maxHealth);
+  if (stat === "hp") return Number.isFinite(health) ? health : null;
+  if (stat === "health") {
+    if (!Number.isFinite(health)) return null;
+    if (Number.isFinite(max) && max > 0) return (health / max) * 100;
+    return health;
+  }
+  return null;
+}
+
+function interruptMatches(agent, row) {
+  const n = statValue(agent, row.stat);
+  if (n == null) return false;
+  if (row.op === ">=") return n >= row.value;
+  if (row.op === "<") return n < row.value;
+  if (row.op === "<=") return n <= row.value;
+  return n > row.value;
+}
+
+function dueInterrupts(agent) {
+  if (!running) return [];
+  const now = Date.now();
+  const due = [];
+  for (const row of readInterrupts()) {
+    const id = interruptId(row);
+    const match = interruptMatches(agent, row);
+    if (!match) {
+      interruptArmed.delete(id);
+      continue;
+    }
+    const armed = interruptArmed.get(id);
+    if (armed === "fired") continue;
+    if (typeof armed === "number" && armed > now) continue;
+    due.push(row);
+  }
+  return due;
+}
+
+function markInterruptFired(row) {
+  interruptArmed.set(interruptId(row), "fired");
+}
+
+function cooldownInterrupt(row, ms) {
+  interruptArmed.set(interruptId(row), Date.now() + ms);
+}
+
+function healItemId(agent) {
+  const inv = agent?.inventory || {};
+  const preferred = [
+    "aegis_reagent_salve",
+    "aegis_gel_salve",
+    "aegis_powder_salve",
+    "aegis_resin_salve",
+    "aegis_reagent_tonic",
+    "aegis_gel_tonic",
+    "aegis_powder_tonic",
+    "aegis_resin_tonic",
+  ];
+  for (const id of preferred) {
+    if (Number(inv[id]) > 0) return id;
+  }
+  for (const [id, qty] of Object.entries(inv)) {
+    if (Number(qty) > 0 && itemKind(id) === "medicine") return id;
+  }
+  return null;
+}
+
+async function honorInterrupts(agentId) {
+  if (inInterrupt || stopping || !running) return false;
+  const agent = lastAgent || (await readAgent(agentId));
+  lastAgent = agent;
+  const due = dueInterrupts(agent);
+  if (!due.length) return false;
+  inInterrupt = true;
+  try {
+    for (const row of due) {
+      if (stopping) return true;
+      const live = lastAgent || agent;
+      logLoop(`Interrupt: ${describeInterrupt(row)} (now ${statValue(live, row.stat) ?? "—"})`, "ok");
+      markInterruptFired(row);
+      try {
+        const action = actionForCommand(row.command);
+        if (action.kind === "_status") {
+          await logStatus();
+          continue;
+        }
+        const outcome = await executeAction(action, "Interrupt", row.command, { interrupt: true });
+        if (!outcome?.ok) {
+          logLoop(`Interrupt command failed: ${row.command}`, "error");
+          cooldownInterrupt(row, 20000);
+        }
+      } catch (error) {
+        logLoop(`Interrupt failed: ${error.message}`, "error");
+        cooldownInterrupt(row, 20000);
+      }
+    }
+  } finally {
+    inInterrupt = false;
+  }
+  return true;
+}
+
+function addStep(step) {
+  const steps = readSteps();
+  steps.push(step ?? { command: "" });
+  renderSteps(steps);
+  const input = stepsEl.querySelector("li.step:last-child [data-command]");
+  if (input) input.focus();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const LOG_LIMIT = 200;
+
+function persistControlState() {
+  if (!saveStore) return;
+  const { token, agentId } = persistOwnerKeys();
+  saveStore({
+    token,
+    agentId,
+    logs: logLines,
+    craftQueue,
+    run: { running, stepIndex },
+  });
+}
+
+function appendLogLine(entry) {
+  if (!loopLog || !entry) return;
+  const line = document.createElement("div");
+  if (entry.kind === "error" || entry.kind === "ok") line.className = `log-${entry.kind}`;
+  line.textContent = `${entry.time}  ${entry.message}`;
+  loopLog.appendChild(line);
+}
+
+function renderLogs() {
+  if (!loopLog) return;
+  loopLog.replaceChildren();
+  for (const entry of logLines) appendLogLine(entry);
+  loopLog.scrollTop = loopLog.scrollHeight;
+}
+
+function logLoop(message, kind) {
+  const entry = {
+    time: new Date().toLocaleTimeString(),
+    message: String(message),
+    kind: kind || "",
+  };
+  logLines.push(entry);
+  if (logLines.length > LOG_LIMIT) logLines = logLines.slice(-LOG_LIMIT);
+  if (loopLog && loopLog.childElementCount >= LOG_LIMIT) loopLog.firstChild.remove();
+  appendLogLine(entry);
+  if (loopLog) loopLog.scrollTop = loopLog.scrollHeight;
+  persistControlState();
+}
+
+function restoreControlView(stored) {
+  logLines = Array.isArray(stored?.logs) ? stored.logs.slice(-LOG_LIMIT) : [];
+  renderLogs();
+  if (stored?.craftQueue?.steps?.length) {
+    craftQueue = stored.craftQueue;
+    renderCraftQueue();
+  }
+  if (Number.isInteger(stored?.run?.stepIndex)) stepIndex = stored.run.stepIndex;
+}
+
+function storedLease() {
+  return loadStore().lease || null;
+}
+
+function persistLease(lease) {
+  if (!lease?.token || !lease.sessionId) {
+    saveStore({ lease: null });
+    return;
+  }
+  saveStore({
+    lease: {
+      sessionId: lease.sessionId,
+      agentId: lease.agentId,
+      token: lease.token,
+      expiresAt: lease.expiresAt,
+      heartbeatIntervalMs: lease.heartbeatIntervalMs,
+      leaseTtlMs: lease.leaseTtlMs,
+      clientInstanceId: lease.clientInstanceId,
+      modelId: lease.modelId,
+    },
+  });
+}
+
+function clearHeartbeat() {
+  if (beatTimer) clearInterval(beatTimer);
+  beatTimer = null;
+}
+
+function startHeartbeat(lease) {
+  session = lease;
+  persistLease(lease);
+  clearHeartbeat();
+  const interval = Math.max(5000, (lease.heartbeatIntervalMs || 15000) / 2);
+  beatTimer = setInterval(() => {
+    if (!session?.token) return;
+    heartbeat(session)
+      .then((next) => {
+        session = next;
+        persistLease(session);
+      })
+      .catch(async (error) => {
+        lastError = error.message;
+        try {
+          const { token, agentId } = keys();
+          if (!token || !agentId) throw error;
+          session = await openSession(token, agentId);
+          persistLease(session);
+        } catch (nextError) {
+          lastError = nextError.message;
+          logLoop(`Heartbeat lost: ${nextError.message}`, "error");
+          clearHeartbeat();
+          session = null;
+          setRunLabel();
+        }
+      });
+  }, interval);
+  setRunLabel();
+}
+
+function controlHeld() {
+  return Boolean(session || storedLease());
+}
+
+function setConnectBusy(busy) {
+  connectToggles.forEach((btn) => {
+    btn.disabled = busy;
+  });
+}
+
+function actionBusy() {
+  return sending || running || isBusy(lastAgent);
+}
+
+function busyReason() {
+  if (running) return "the loop is running";
+  if (sending && craftQueue?.status === "running") return "the craft queue is still running";
+  if (sending) return "a command is still running";
+  if (isBusy(lastAgent)) {
+    const act = lastAgent.activeAction;
+    const work = lastAgent.activeWork;
+    const detail = act?.kind || work?.kind || work || lastAgent.status || "busy";
+    return `Grog is still busy (${detail})`;
+  }
+  return "a command is still running";
+}
+
+function setRunLabel() {
+  const held = controlHeld();
+  const blocked = actionBusy();
+  const queueLive = sending && craftQueue?.status === "running";
+  const queueDone = craftQueue?.steps?.filter((step) => step.state === "done").length || 0;
+  const queueTotal = craftQueue?.steps?.length || 0;
+  runState.textContent = running
+    ? "running"
+    : queueLive
+      ? `queue ${queueDone}/${queueTotal}`
+      : sending
+        ? "busy"
+        : session
+          ? "connected"
+          : storedLease()
+            ? "held"
+            : "stopped";
+  if (openLoop) openLoop.classList.toggle("running", running);
+  connectToggles.forEach((btn) => {
+    btn.classList.toggle("on", held);
+    btn.setAttribute("aria-pressed", held ? "true" : "false");
+    btn.textContent = held ? "Connected" : "Connect";
+  });
+  const sendBtn = document.getElementById("send-one");
+  const startBtn = document.getElementById("start");
+  const why = blocked ? `Wait — ${busyReason()}.` : "";
+  if (sendBtn) {
+    sendBtn.disabled = blocked;
+    sendBtn.title = why;
+  }
+  if (startBtn) {
+    startBtn.disabled = blocked;
+    startBtn.title = why;
+  }
+}
+
+function skillProgress(skill) {
+  const xp = Number(skill?.xp) || 0;
+  const next = skill?.nextLevelXp;
+  if (next == null || Number(next) <= 0) {
+    return { xp, remaining: 0, pct: 100, maxed: true };
+  }
+  const need = Number(next);
+  const remaining = Math.max(0, need - xp);
+  const pct = Math.max(0, Math.min(100, (xp / need) * 100));
+  return { xp, remaining, pct, maxed: false };
+}
+
+function itemKind(id) {
+  return CATALOG[id]?.kind || "other";
+}
+
+function kindLabel(kind) {
+  return KIND_LABELS[kind] || pretty(kind);
+}
+
+function pretty(id) {
+  return String(id || "").replaceAll("_", " ");
+}
+
+const CATALOG = (() => {
+  const src = window.MCITY_ITEMS || { kinds: [], items: [] };
+  const byId = Object.create(null);
+  for (const row of src.items || []) {
+    byId[row[0]] = { name: row[1], kind: src.kinds[row[2]]?.[0], sprite: row[3] };
+  }
+  return byId;
+})();
+
+function itemName(id) {
+  return CATALOG[id]?.name || pretty(id);
+}
+
+function removedSet() {
+  return new Set(loadStore().wearRemoved || []);
+}
+
+function saveRemoved(ids) {
+  saveStore({ wearRemoved: [...ids] });
+}
+
+function pieceHTML(id, home) {
+  return `<img class="piece" draggable="false" data-item="${esc(id)}" data-home="${esc(home)}" src="./gear/${encodeURIComponent(id)}.png" alt="${esc(itemName(id))}" title="${esc(itemName(id))}">`;
+}
+
+function ownedGear(agent) {
+  const eq = agent.equipment || {};
+  const body = {};
+  for (const slot of PAINT_SLOTS) {
+    if (eq[slot]) body[slot] = eq[slot];
+  }
+  const equipped = {};
+  for (const slot of EQUIP_SLOTS) {
+    if (eq[slot]) equipped[slot] = eq[slot];
+  }
+  return { body, equipped };
+}
+
+function loadPaint(name, src) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      paintImages[name] = img;
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = src;
+  });
+}
+
+function onSlotSrc(slot, frame) {
+  const path = frame === 0 ? `./grog/on-${slot}.jpg` : `./grog/on-${slot}-${frame}.jpg`;
+  return slot === "body" ? `${path}?v=3` : path;
+}
+
+function kitSrc(frame) {
+  return `./grog/kit-${frame}.jpg?v=3`;
+}
+
+function bodyWeaponSrc(frame) {
+  const path = frame === 0 ? `./grog/on-body-weapon.jpg` : `./grog/on-body-weapon-${frame}.jpg`;
+  return `${path}?v=3`;
+}
+
+function loadPaintImages() {
+  const jobs = [0, 1, 2].map((frame) => loadPaint(`idle-${frame}`, `./grog/idle-${frame}.png`));
+  for (const slot of PAINT_SLOTS) {
+    for (const frame of [0, 1, 2]) {
+      jobs.push(loadPaint(`on-${slot}-${frame}`, onSlotSrc(slot, frame)));
+    }
+  }
+  for (const frame of [0, 1, 2]) {
+    jobs.push(loadPaint(`kit-${frame}`, kitSrc(frame)));
+    jobs.push(loadPaint(`body-weapon-${frame}`, bodyWeaponSrc(frame)));
+  }
+  return Promise.all(jobs);
+}
+
+function setPortraitMode(mode) {
+  if (!portraitEl) return;
+  portraitEl.classList.remove("mode-bare", "mode-worn", "mode-mix");
+  portraitEl.classList.add(`mode-${mode}`);
+}
+
+function paintOnSlots(body, removed) {
+  return PAINT_SLOTS.filter((slot) => {
+    const id = body[slot];
+    return Boolean(id) && !removed.has(id);
+  });
+}
+
+function blitRects(ctx, src, w, h, rects) {
+  if (!src) return;
+  for (const [fx, fy, fw, fh] of rects) {
+    const x = Math.round(fx * w);
+    const y = Math.round(fy * h);
+    const rw = Math.round(fw * w);
+    const rh = Math.round(fh * h);
+    ctx.drawImage(src, x, y, rw, rh, x, y, rw, rh);
+  }
+}
+
+function mixBaseName(slots, frame) {
+  const hasWeapon = slots.includes("weapon");
+  const hasBody = slots.includes("body");
+  if (hasBody && hasWeapon) return `body-weapon-${frame}`;
+  if (hasWeapon) return `on-weapon-${frame}`;
+  if (hasBody) return `on-body-${frame}`;
+  return `idle-${frame}`;
+}
+
+function blitSlots(ctx, w, h, slots, frame) {
+  const hasWeapon = slots.includes("weapon");
+  const hasBody = slots.includes("body");
+  for (const slot of APPLY_ORDER) {
+    if (!slots.includes(slot)) continue;
+    if (slot === "weapon" && hasWeapon) continue;
+    if (slot === "body" && hasBody) continue;
+    if (slot === "hands" && hasBody) continue;
+    const src = paintImages[`on-${slot}-${frame}`];
+    if (!src) continue;
+    let rects = SLOT_RECTS_ON[slot];
+    if (slot === "head" && hasWeapon) rects = HEAD_RECTS_WITH_WEAPON;
+    if (slot === "hands" && hasWeapon) {
+      rects = rects.filter(([fx]) => fx < 0.4);
+    }
+    blitRects(ctx, src, w, h, rects);
+  }
+}
+
+function paintMix(onSlots) {
+  mixCanvases.forEach((canvas, frame) => {
+    const base = paintImages[mixBaseName(onSlots, frame)];
+    if (!canvas || !base) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    if (canvas.width !== base.naturalWidth || canvas.height !== base.naturalHeight) {
+      canvas.width = base.naturalWidth;
+      canvas.height = base.naturalHeight;
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(base, 0, 0, canvas.width, canvas.height);
+    blitSlots(ctx, canvas.width, canvas.height, onSlots, frame);
+  });
+}
+
+function isFullKit(on) {
+  return PAINT_SLOTS.every((slot) => on.includes(slot));
+}
+
+function updatePortrait(body, removed) {
+  const on = paintOnSlots(body, removed);
+  if (on.length === 0) {
+    setPortraitMode("bare");
+    return;
+  }
+  if (on.length === 1) {
+    wornFrames.forEach((img, frame) => {
+      img.src = onSlotSrc(on[0], frame);
+    });
+    setPortraitMode("worn");
+    return;
+  }
+  if (isFullKit(on)) {
+    wornFrames.forEach((img, frame) => {
+      img.src = kitSrc(frame);
+    });
+    setPortraitMode("worn");
+    return;
+  }
+  paintMix(on);
+  setPortraitMode("mix");
+}
+
+function equipSlotHTML(slot, label, equipped, removed) {
+  const id = equipped[slot];
+  const worn = Boolean(id) && !removed.has(id);
+  return `<div class="rack-slot${worn ? " worn" : ""}" data-drop="${esc(slot)}" data-accept="${esc(slot)}"${
+    worn ? ` data-item="${esc(id)}" data-home="${esc(slot)}"` : ""
+  }><span class="slot-label">${esc(label)}</span>${worn ? pieceHTML(id, slot) : ""}</div>`;
+}
+
+function renderDoll(agent) {
+  if (!wearEl || !rackEl || !rackRightEl || !benchEl || drag) return;
+  lastAgent = agent;
+  const removed = removedSet();
+  const { body, equipped } = ownedGear(agent);
+  updatePortrait(body, removed);
+  wearEl.innerHTML = "";
+
+  rackEl.innerHTML = EQUIP_LEFT.map(([slot, label]) => equipSlotHTML(slot, label, equipped, removed)).join("");
+  rackRightEl.innerHTML = EQUIP_RIGHT.map(([slot, label]) => equipSlotHTML(slot, label, equipped, removed)).join("");
+
+  const seen = new Set();
+  const parked = [];
+  for (const slot of EQUIP_SLOTS) {
+    const id = equipped[slot];
+    if (!id || seen.has(id) || !removed.has(id)) continue;
+    seen.add(id);
+    parked.push(pieceHTML(id, slot));
+  }
+  benchEl.innerHTML = parked.join("") || `<span class="hint">Empty</span>`;
+}
+
+function dropTarget(clientX, clientY) {
+  const el = document.elementFromPoint(clientX, clientY);
+  return el?.closest("[data-drop]") || null;
+}
+
+function clearOver() {
+  document.querySelectorAll(".over").forEach((el) => el.classList.remove("over"));
+}
+
+function endDrag(clientX, clientY) {
+  if (!drag) return;
+  const target = dropTarget(clientX, clientY);
+  const removed = removedSet();
+  if (target?.dataset.drop === "bench") {
+    removed.add(drag.id);
+    saveRemoved(removed);
+  } else if (target && (target.dataset.accept === drag.home || (target.dataset.drop === "grog" && EQUIP_SLOTS.includes(drag.home)))) {
+    removed.delete(drag.id);
+    saveRemoved(removed);
+  }
+  drag.ghost.remove();
+  drag = null;
+  clearOver();
+  if (lastAgent) renderDoll(lastAgent);
+}
+
+function onPointerMove(event) {
+  if (!drag) return;
+  drag.ghost.style.left = `${event.clientX - 32}px`;
+  drag.ghost.style.top = `${event.clientY - 32}px`;
+  clearOver();
+  const target = dropTarget(event.clientX, event.clientY);
+  if (
+    target &&
+    (target.dataset.drop === "bench" ||
+      target.dataset.accept === drag.home ||
+      (target.dataset.drop === "grog" && EQUIP_SLOTS.includes(drag.home)))
+  ) {
+    target.classList.add("over");
+  }
+}
+
+function onPointerUp(event) {
+  window.removeEventListener("pointermove", onPointerMove);
+  window.removeEventListener("pointerup", onPointerUp);
+  endDrag(event.clientX, event.clientY);
+}
+
+function startDrag(event, id, home, source) {
+  event.preventDefault();
+  const ghost = document.createElement("img");
+  ghost.className = "piece-ghost";
+  ghost.src = `./gear/${encodeURIComponent(id)}.png`;
+  ghost.alt = itemName(id);
+  document.body.appendChild(ghost);
+  if (source) source.classList.add("dragging");
+  drag = { id, home, ghost };
+  ghost.style.left = `${event.clientX - 32}px`;
+  ghost.style.top = `${event.clientY - 32}px`;
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+}
+
+document.addEventListener("pointerdown", (event) => {
+  if (event.button != null && event.button !== 0) return;
+  const piece = event.target.closest(".piece");
+  if (piece) {
+    startDrag(event, piece.dataset.item, piece.dataset.home, piece);
+    return;
+  }
+  const slot = event.target.closest(".rack-slot.worn");
+  if (slot?.dataset.item) {
+    startDrag(event, slot.dataset.item, slot.dataset.home, slot);
+  }
+});
+
+function itemIcon(id) {
+  const rec = CATALOG[id];
+  if (!rec || rec.sprite == null || !rec.kind) return `<span class="icon empty"></span>`;
+  const kind = String(rec.kind).replaceAll("_", "-");
+  const sheet = Math.floor(rec.sprite / 64);
+  const cell = rec.sprite % 64;
+  const cellPx = 56 * 0.95;
+  const x = (cell % 8) * cellPx;
+  const y = Math.floor(cell / 8) * cellPx;
+  const url = `https://midnight.city/assets/ui/items/catalog/${kind}-${sheet}.webp`;
+  return `<span class="icon" title="${esc(rec.name)}" style="background-image:url('${url}');background-position:-${x}px -${y}px"></span>`;
+}
+
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function qty(value) {
+  if (value && typeof value === "object") return value.quantity ?? value.count ?? JSON.stringify(value);
+  return value;
+}
+
+function renderNow(agent) {
+  const hunger = agent.hunger ?? {};
+  const vitals = agent.vitals ?? {};
+  const load = agent.load ?? {};
+  const pos = agent.position ?? {};
+  const action = agent.activeAction;
+  const rows = [
+    ["Name", agent.name ?? "—"],
+    ["Profession", `${agent.profession ?? "—"} rank ${agent.professionRank ?? "—"}`],
+    ["Mode", agent.aiMode ?? "—"],
+    ["Where", `${pos.spaceId ?? "—"} (${pos.x ?? "?"}, ${pos.y ?? "?"})`],
+    ["Status", action ? `${agent.status} · ${action.kind} ${action.phase || ""}` : agent.status ?? "—"],
+    ["Health", `${vitals.health ?? "—"} / ${vitals.maxHealth ?? "—"}`],
+    ["Hunger", `${hunger.value ?? "—"} (${hunger.state ?? "—"})`],
+    ["Load", `${load.state ?? "—"} · excess ${load.excessWeight ?? 0} · work ${load.workSpeedPercent ?? 100}%`],
+    ["Crystal", `${itemIcon("crystal")}<span>${esc(qty(agent.inventory?.crystal) ?? "—")}</span>`, "crystal"],
+    ["Talk", agent.isOpenToTalk ? "open" : "closed"],
+    ["Loop step", stepIndex],
+    ["Last error", lastError ?? "none"],
+  ];
+  if (agent.name) nameEl.textContent = agent.name;
+  nowEl.innerHTML = rows
+    .map(([k, v, cls]) => `<dt>${esc(k)}</dt><dd${cls ? ` class="${cls}"` : ""}>${cls ? v : esc(v)}</dd>`)
+    .join("");
+
+  renderDoll(agent);
+
+  const skills = Object.entries(agent.skills || {}).sort((a, b) => (b[1]?.level ?? 0) - (a[1]?.level ?? 0));
+  skillsEl.innerHTML = skills
+    .map(([name, skill]) => {
+      const { remaining, pct, maxed } = skillProgress(skill);
+      const label = maxed ? "max" : `${remaining.toLocaleString()} XP to next`;
+      return `<div class="skill-row"><span class="skill-name">${esc(pretty(name))}</span><span class="skill-level">${esc(skill.level)}</span><span class="skill-xp">${esc(label)}</span><div class="skill-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}" aria-valuetext="${esc(label)}"><span style="--pct: ${pct.toFixed(2)}%"></span></div></div>`;
+    })
+    .join("");
+
+  const items = Object.entries(agent.inventory || {})
+    .filter(([id]) => id !== "crystal")
+    .sort((a, b) => Number(qty(b[1]) || 0) - Number(qty(a[1]) || 0));
+  const groups = new Map();
+  for (const row of items) {
+    const kind = itemKind(row[0]);
+    if (!groups.has(kind)) groups.set(kind, []);
+    groups.get(kind).push(row);
+  }
+  const kinds = KIND_ORDER.filter((kind) => groups.has(kind)).concat(
+    [...groups.keys()].filter((kind) => !KIND_ORDER.includes(kind)),
+  );
+  invEl.innerHTML = kinds
+    .map((kind) => {
+      const rows = groups
+        .get(kind)
+        .map(
+          ([id, count]) =>
+            `<div class="inv-item">${itemIcon(id)}<span>${esc(itemName(id))}</span><span class="num">${esc(qty(count))}</span></div>`,
+        )
+        .join("");
+      return `<section class="inv-section"><h3>${esc(kindLabel(kind))}</h3>${rows}</section>`;
+    })
+    .join("");
+
+  if (agent.id && dirLink) {
+    dirLink.href = `https://midnightcity.directory/agent/${encodeURIComponent(agent.id)}`;
+    dirLink.hidden = true;
+  }
+}
+
+function showDirectory(agentId) {
+  if (!agentId || !dirLink) return;
+  dirLink.href = `https://midnightcity.directory/agent/${encodeURIComponent(agentId)}`;
+  dirLink.hidden = true;
+}
+
+async function refreshState() {
+  const { agentId } = keys();
+  if (!agentId) return;
+  showDirectory(agentId);
+  try {
+    const agent = await readAgent(agentId);
+    lastAgent = agent;
+    stateError.hidden = true;
+    if (fileWarn) fileWarn.hidden = true;
+    renderNow(agent);
+    setRunLabel();
+  } catch (error) {
+    stateError.hidden = false;
+    let message = error.message;
+    if (location.protocol === "file:") {
+      message +=
+        " Browser blocked the City API from a file:// page. From Terminal: cd midnight-city-direct-control/public && python3 -m http.server 8765 then open http://127.0.0.1:8765/";
+      if (fileWarn) {
+        fileWarn.hidden = false;
+        fileWarn.textContent = message;
+      }
+    }
+    stateError.textContent = message;
+  }
+}
+
+function showConnectMsg(text, kind) {
+  if (!connectMsg) return;
+  connectMsg.hidden = !text;
+  connectMsg.textContent = text || "";
+  connectMsg.className = kind === "ok" ? "ok" : "error";
+}
+
+function explainConnectError(error, agent) {
+  const status = error.status;
+  const msg = String(error.message || error);
+  const mode = agent?.aiMode || lastAgent?.aiMode;
+  const control = agent?.control || lastAgent?.control;
+  if (!msg || msg === "Save an API token and agent id first.") {
+    return "Paste the City API token, then click Save keys and Connect.";
+  }
+  if (status === 401 || /unauthorized|invalid token|inactive|not active/i.test(msg)) {
+    return "The City rejected this token as inactive or invalid. An active key is issued after an Own AI (self-hosted) agent is approved and spawned. Keep the token off this chat.";
+  }
+  if (mode === "hosted" || /supervis|hosted/i.test(msg)) {
+    return "Connect cannot take Grog while he is on hosted City AI. Hosted supervision and this page cannot control the same agent at once.";
+  }
+  if (
+    status === 403 ||
+    status === 409 ||
+    control?.mode === "browser_local" ||
+    /not claimable|claimable|already controlled|control.*active|lease/i.test(msg)
+  ) {
+    return "Grog is still leased from a previous Connect, often after a refresh that did not release him. Click Disconnect, wait a few seconds, then Connect again.";
+  }
+  return msg;
+}
+
+async function tryResumeLease(lease) {
+  if (!lease?.token || !lease.sessionId) return null;
+  try {
+    const next = await heartbeat(lease);
+    startHeartbeat(next);
+    return session;
+  } catch {
+    try {
+      await releaseSession(lease);
+    } catch {
+      /* leftover lease may already be gone */
+    }
+    persistLease(null);
+    if (session?.sessionId === lease.sessionId) session = null;
+    return null;
+  }
+}
+
+async function claimWithRetry(token, agentId) {
+  try {
+    return await openSession(token, agentId);
+  } catch (error) {
+    const leftover = storedLease();
+    if (leftover?.token) {
+      try {
+        await releaseSession(leftover);
+      } catch {
+        /* continue to retry */
+      }
+      persistLease(null);
+    }
+    if (error.status === 409 || error.status === 403) {
+      await sleep(2000);
+      return openSession(token, agentId);
+    }
+    throw error;
+  }
+}
+
+async function ensureSession() {
+  const { token, agentId } = keys();
+  if (!token || !agentId) throw new Error("Save an API token and agent id first.");
+  if (session?.agentId === agentId && session.token) {
+    const live = await tryResumeLease(session);
+    if (live) return live;
+  }
+  const saved = storedLease();
+  if (saved?.agentId === agentId && saved.token) {
+    const live = await tryResumeLease(saved);
+    if (live) return live;
+  }
+  const lease = await claimWithRetry(token, agentId);
+  startHeartbeat(lease);
+  return session;
+}
+
+async function disconnectControl({ keepalive = false } = {}) {
+  running = false;
+  stopping = true;
+  const current = session || storedLease();
+  clearHeartbeat();
+  session = null;
+  if (keepalive) {
+    releaseSessionKeepalive(current);
+  } else if (current) {
+    try {
+      await releaseSession(current);
+    } catch (error) {
+      lastError = error.message;
+    }
+  }
+  persistLease(null);
+  setRunLabel();
+}
+
+function slugId(text) {
+  return String(text || "")
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/^-+|-+$/g, "");
+}
+
+function areaIdFromArgs(args) {
+  const raw = args.join(" ").trim();
+  if (/^[a-z0-9]+(?:[-_/][a-z0-9]+)*$/i.test(raw)) return raw;
+  return slugId(raw);
+}
+
+function prettyArea(id) {
+  return String(id || "")
+    .replaceAll("/", " · ")
+    .replaceAll("-", " ")
+    .replaceAll(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function whereText(agent) {
+  const pos = agent?.position || {};
+  return `${pos.spaceId ?? "—"} (${pos.x ?? "?"}, ${pos.y ?? "?"})`;
+}
+
+function isStatusCommand(text) {
+  const verb = tokenizeCommand(text)[0] || "";
+  const cmd = verb.toLowerCase().replaceAll("_", "-");
+  return cmd === "status" || cmd === "look" || cmd === "context";
+}
+
+async function logStatus() {
+  const { agentId } = keys();
+  if (!agentId) throw new Error("Set an agent id first.");
+  const agent = await readAgent(agentId);
+  lastAgent = agent;
+  renderNow(agent);
+  setRunLabel();
+  const hunger = agent.hunger ?? {};
+  const vitals = agent.vitals ?? {};
+  const load = agent.load ?? {};
+  const action = agent.activeAction;
+  const work = agent.activeWork;
+  const busy = action
+    ? `${agent.status} · ${action.kind} ${action.phase || ""}`.trim()
+    : work
+      ? `${agent.status || "busy"} · ${work.kind || work}`
+      : agent.status ?? "idle";
+  logLoop(
+    `Status ${busy} at ${whereText(agent)} · mode ${agent.aiMode ?? "—"} · ${agent.profession ?? "—"} rank ${agent.professionRank ?? "—"} · health ${vitals.health ?? "—"}/${vitals.maxHealth ?? "—"} · hunger ${hunger.value ?? "—"} (${hunger.state ?? "—"}) · load ${load.state ?? "—"} excess ${load.excessWeight ?? 0} · crystal ${qty(agent.inventory?.crystal) ?? "—"}`,
+    "ok",
+  );
+}
+
+function tokenizeCommand(line) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match;
+  while ((match = re.exec(line))) out.push(match[1] ?? match[2] ?? match[3]);
+  return out;
+}
+
+function positiveInt(value, name, max = 2147483647) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > max) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return n;
+}
+
+function actionForCommand(line) {
+  const text = String(line || "").trim();
+  if (!text) throw new Error("Empty command");
+  if (text.startsWith("{")) {
+    const action = JSON.parse(text);
+    if (!action?.kind) throw new Error("JSON command needs a kind");
+    return action;
+  }
+  const [verb, ...args] = tokenizeCommand(text);
+  const cmd = String(verb || "").toLowerCase().replaceAll("_", "-");
+  if (cmd === "status" || cmd === "look" || cmd === "context") return { kind: "_status" };
+  if (cmd === "eat") return { kind: "eat" };
+  if (cmd === "eat-well") return { kind: "eat_well" };
+  if (cmd === "heal") {
+    const itemId = healItemId(lastAgent);
+    if (!itemId) throw new Error("No medicine in the bag");
+    return { kind: "use_item", itemId };
+  }
+  if (cmd === "work" || cmd === "perform-job") return { kind: "perform_job" };
+  if (cmd === "stop-work" || cmd === "stop-job") return { kind: "stop_job" };
+  if (cmd === "exit-building") return { kind: "exit_building" };
+  if (cmd === "craft") {
+    if (args.length < 1 || args.length > 2) throw new Error("craft <recipeId> [batches]");
+    const raw = args[0];
+    const resolved = window.MCITY_CRAFT?.resolveRecipe?.(raw);
+    const recipeId = resolved?.id || RECIPE_ALIASES[raw] || raw;
+    return { kind: "craft", recipeId, batches: args[1] ? positiveInt(args[1], "batches", 10000) : 1 };
+  }
+  if (cmd === "gather") {
+    if (args.length < 1 || args.length > 2) throw new Error("gather <sourceId> [count]");
+    const action = { kind: "gather", sourceId: args[0] };
+    if (args[1]) {
+      if (/^\d+$/.test(args[1])) action.pulls = positiveInt(args[1], "count", 100);
+      else action.nodeId = args[1];
+    }
+    return action;
+  }
+  if (cmd === "move-area" || cmd === "move-to" || cmd === "move" || cmd === "goto") {
+    if (!args.length) throw new Error("move-area <areaId>");
+    return { kind: "move_to", destination: { areaId: areaIdFromArgs(args) } };
+  }
+  if (cmd === "move-agent") {
+    if (args.length !== 1) throw new Error("move-agent <targetAgentId>");
+    return { kind: "move_to", destination: { targetAgentId: args[0] } };
+  }
+  if (cmd === "move-tile") {
+    if (args.length !== 2) throw new Error("move-tile <x> <y>");
+    const spaceId = lastAgent?.position?.spaceId;
+    if (!spaceId) throw new Error("move-tile needs the agent's current space");
+    return { kind: "move_to", destination: { spaceId, x: Number(args[0]), y: Number(args[1]) } };
+  }
+  if (cmd === "travel-district") {
+    if (!args.length) throw new Error("travel-district <districtId>");
+    return { kind: "travel_to_district", districtId: areaIdFromArgs(args) };
+  }
+  if (cmd === "enter-building") {
+    if (args.length !== 1) throw new Error("enter-building <buildingId>");
+    return { kind: "enter_building", buildingId: args[0] };
+  }
+  if (cmd === "equip") {
+    if (args.length !== 1) throw new Error("equip <itemId>");
+    return { kind: "equip", itemId: args[0] };
+  }
+  if (cmd === "unequip") {
+    if (args.length !== 1) throw new Error("unequip <slot>");
+    return { kind: "unequip", slot: args[0] };
+  }
+  if (cmd === "use-item") {
+    if (args.length !== 1) throw new Error("use-item <itemId>");
+    return { kind: "use_item", itemId: args[0] };
+  }
+  if (cmd === "attack") {
+    if (args.length !== 2 || (args[1] !== "melee" && args[1] !== "ranged")) {
+      throw new Error("attack <enemyId> <melee|ranged>");
+    }
+    return { kind: "attack", enemyId: args[0], style: args[1] };
+  }
+  if (cmd === "sleep") {
+    if (args.length < 1 || args.length > 2) throw new Error("sleep <areaId> [durationMs]");
+    return {
+      kind: "sleep",
+      location: { areaId: args[0] },
+      durationMs: args[1] ? positiveInt(args[1], "durationMs") : 8 * 60 * 60 * 1000,
+    };
+  }
+  if (cmd === "speak") {
+    if (args.length < 2) throw new Error("speak <targetAgentId> <text>");
+    return { kind: "speak", targetAgentId: args[0], text: args.slice(1).join(" ") };
+  }
+  if (cmd === "shout") {
+    if (args.length < 1) throw new Error("shout <text>");
+    return { kind: "shout_message", text: args.join(" ") };
+  }
+  if (cmd === "trade") {
+    if (args.length < 3) throw new Error("trade <merchantName> <itemId> <quantity>");
+    return {
+      kind: "trade",
+      merchantName: args.slice(0, -2).join(" "),
+      itemId: args.at(-2),
+      quantity: positiveInt(args.at(-1), "quantity"),
+    };
+  }
+  if (cmd === "send-crystal") {
+    if (args.length !== 2) throw new Error("send-crystal <recipientAgentId> <quantity>");
+    return { kind: "crystal_transfer", recipientAgentId: args[0], quantity: positiveInt(args[1], "quantity") };
+  }
+  if (cmd === "offer-trade") {
+    if (args.length !== 4 && !(args.length === 6 && (args[4] === "--to" || args[4] === "to"))) {
+      throw new Error("offer-trade <giveItemId> <giveQuantity> <wantItemId> <wantQuantity>");
+    }
+    const action = {
+      kind: "offer_trade",
+      giveItemId: args[0],
+      giveQuantity: positiveInt(args[1], "giveQuantity"),
+      wantItemId: args[2],
+      wantQuantity: positiveInt(args[3], "wantQuantity"),
+    };
+    if (args[4]) action.takerAgentId = args[5];
+    return action;
+  }
+  if (cmd === "accept-trade") {
+    if (args.length !== 1) throw new Error("accept-trade <offerId>");
+    return { kind: "accept_trade", offerId: args[0] };
+  }
+  if (cmd === "cancel-trade") {
+    if (args.length !== 1) throw new Error("cancel-trade <offerId>");
+    return { kind: "cancel_trade", offerId: args[0] };
+  }
+  if (cmd === "harvest") {
+    if (args.length < 2) throw new Error("harvest <areaId> <activity>");
+    const activity = args.slice(1).join(" ").toLowerCase();
+    const canonical = /ore|mine/.test(activity)
+      ? "mine ore"
+      : /wood|chop|log/.test(activity)
+        ? "chop wood"
+        : /crypto|hack/.test(activity)
+          ? "trade crypto"
+          : null;
+    if (!canonical) throw new Error("harvest activity must mean chop wood, mine ore, or trade crypto");
+    return { kind: "engage", location: { areaId: args[0] }, activity: canonical, durationMs: 10 * 60 * 1000 };
+  }
+  if (cmd === "engage") {
+    if (args.length < 2) throw new Error("engage <areaId> <activity> [durationMs]");
+    const duration = /^\d+$/.test(args.at(-1)) ? positiveInt(args.at(-1), "durationMs") : null;
+    const activity = (duration == null ? args.slice(1) : args.slice(1, -1)).join(" ");
+    return {
+      kind: "engage",
+      location: { areaId: args[0] },
+      activity,
+      durationMs: duration ?? 10 * 60 * 1000,
+    };
+  }
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+const RECIPE_ALIASES = {
+  plank: "saw_planks",
+  planks: "saw_planks",
+  metal_bar: "smelt_metal_bar",
+  metal_bars: "smelt_metal_bar",
+  bar: "smelt_metal_bar",
+  copper_bolt: "load_copper_bolt",
+  aegis_reagent: "refine_aegis_reagent",
+};
+
+const COMMAND_SHEET = [
+  {
+    group: "Copper bolt",
+    note: "Send craft copper_bolt 100 to queue ore, herb, ceramic, bars, reagent, then bolts. One craft makes 10 bolts. A number after gather is pull count, not a node id.",
+    items: [
+      { word: "gather ore_vein", fill: "gather ore_vein 20", args: "ore · Mining 1 · 20 pulls" },
+      { word: "craft smelt_metal_bar", fill: "craft smelt_metal_bar 20", args: "1 ore → 1 bar · Central Forge" },
+      { word: "gather violet_herb_plot", fill: "gather violet_herb_plot 20", args: "violet herb · Farming 1 · 20 pulls" },
+      { word: "gather arcology_refuse_dock", fill: "gather arcology_refuse_dock 20", args: "ceramic · Scavenging 1 · 20 pulls" },
+      { word: "gather floodwall_rubble", fill: "gather floodwall_rubble 20", args: "ceramic (other pile) · 20 pulls" },
+      { word: "craft aegis_reagent", fill: "craft aegis_reagent 20", args: "herb + ceramic · Charging Lab" },
+      { word: "craft copper_bolt", fill: "craft copper_bolt 100", args: "queues gathers + crafts · 1 bar + 1 reagent → 10 bolts" },
+    ],
+  },
+  {
+    group: "Plank",
+    note: "Send craft plank 100 to queue log gathers then saw_planks. One craft makes 2 planks from 1 log at the Central Workbench.",
+    items: [
+      { word: "gather tree_stand", fill: "gather tree_stand 20", args: "log · Woodcutting 1 · 20 pulls" },
+      { word: "craft saw_planks", fill: "craft plank 100", args: "queues tree_stand then saw_planks · 1 log → 2 plank" },
+    ],
+  },
+  {
+    group: "Needs",
+    items: [
+      { word: "status", fill: "status", args: "read Grog into the log" },
+      { word: "eat", args: "" },
+      { word: "eat-well", args: "" },
+      { word: "heal", args: "uses a salve or other medicine in the bag" },
+      { word: "sleep", args: "<areaId> [durationMs]" },
+      { word: "work", args: "" },
+      { word: "stop-work", args: "" },
+    ],
+  },
+  {
+    group: "Move",
+    items: [
+      { word: "move-area", args: "<areaId>" },
+      { word: "move-agent", args: "<targetAgentId>" },
+      { word: "move-tile", args: "<x> <y>" },
+      { word: "travel-district", args: "<districtId>" },
+      { word: "enter-building", args: "<buildingId>" },
+      { word: "exit-building", args: "" },
+    ],
+  },
+  {
+    group: "Make",
+    items: [
+      { word: "craft", args: "<recipeId> [batches] · queues gathers and input crafts" },
+      { word: "gather", args: "<sourceId> [count]" },
+      { word: "harvest", args: "<areaId> <ore|wood|crypto>" },
+      { word: "engage", args: "<areaId> <activity> [durationMs]" },
+    ],
+  },
+  {
+    group: "Gear",
+    items: [
+      { word: "equip", args: "<itemId>" },
+      { word: "unequip", args: "<slot>" },
+      { word: "use-item", args: "<itemId>" },
+    ],
+  },
+  {
+    group: "Fight",
+    items: [
+      { word: "attack", args: "<enemyId> <melee|ranged>" },
+    ],
+  },
+  {
+    group: "Talk",
+    items: [
+      { word: "speak", args: "<targetAgentId> <text>" },
+      { word: "shout", args: "<text>" },
+    ],
+  },
+  {
+    group: "Trade",
+    items: [
+      { word: "trade", args: "<merchantName> <itemId> <quantity>" },
+      { word: "send-crystal", args: "<recipientAgentId> <quantity>" },
+      { word: "offer-trade", args: "<giveItemId> <qty> <wantItemId> <qty>" },
+      { word: "accept-trade", args: "<offerId>" },
+      { word: "cancel-trade", args: "<offerId>" },
+    ],
+  },
+];
+
+const LOCATION_IDS = [
+  "ada-arena",
+  "ada-arena-interior",
+  "always-good-times",
+  "amber-marsh",
+  "ash-bison-forest",
+  "ash-bison-forest/plaza",
+  "basalt-strand",
+  "bison-valley",
+  "bison-valley-farmhouse",
+  "bison-valley-fields",
+  "bison-valley-gazebo",
+  "bison-valley-ranch",
+  "bison-valley-river",
+  "bison-valley-row-houses",
+  "bison-valley-square",
+  "bison-valley/plaza",
+  "bristle-trail",
+  "cedar-bison-forest",
+  "cedar-bison-forest/plaza",
+  "central",
+  "central-farm",
+  "central-plaza",
+  "central-workshops",
+  "charging-house",
+  "charging-house-interior",
+  "charging-house-lobby",
+  "cipher-hacker-house",
+  "cipher-hacker-house-interior",
+  "construction-yard",
+  "construction-yard/plaza",
+  "copper-bison-miners-cave",
+  "copper-bison-miners-cave/plaza",
+  "dusk-hollow",
+  "east",
+  "fern-bank",
+  "forest",
+  "forest-rivers",
+  "forest-rivers-south-ruins",
+  "forest-rivers/plaza",
+  "forest/plaza",
+  "foundation-canal",
+  "foxglove-run",
+  "goodtimes-interior",
+  "hacker-house",
+  "hacker-house-interior",
+  "hoskbrew",
+  "iog-house",
+  "iog-house-interior",
+  "iog-sleeping-quarters",
+  "iron-bison-miners-cave",
+  "iron-bison-miners-cave/plaza",
+  "marina-hacker-house-interior",
+  "midnight-house",
+  "miners-cave",
+  "miners-cave/plaza",
+  "nexifuse",
+  "nexifuse-interior",
+  "north",
+  "north/plaza",
+  "partner-plaza",
+  "pet-shop",
+  "pet-shop-floor",
+  "pet-shop-interior",
+  "portside",
+  "portside-cafe",
+  "portside-fish-market",
+  "portside-forest",
+  "portside-forest/plaza",
+  "portside-mine",
+  "portside-mine/plaza",
+  "portside-park",
+  "portside-piers",
+  "portside/plaza",
+  "prison-interior",
+  "private-room-entrance",
+  "quay-hacker-house-interior",
+  "reedwater-ford",
+  "saltgrass-bend",
+  "shielded-house",
+  "south",
+  "south-bridge",
+  "south/plaza",
+  "volcano",
+  "volcano-city",
+  "west",
+  "west/plaza",
+  "wilderness",
+];
+
+function commandButton(item) {
+  const fill = item.fill || (item.args ? `${item.word} ` : item.word);
+  return `<button type="button" class="cheat-cmd" data-fill="${esc(fill)}"><strong>${esc(item.word)}</strong>${
+    item.args ? `<span>${esc(item.args)}</span>` : ""
+  }</button>`;
+}
+
+function locationButton(id, note) {
+  return `<button type="button" class="cheat-cmd" data-fill="${esc(`move-area ${id}`)}"><strong>${esc(id)}</strong><span>${esc(
+    note || prettyArea(id),
+  )}</span></button>`;
+}
+
+function renderCheatSheet(liveAreas) {
+  const body = document.getElementById("cheat-body");
+  if (!body) return;
+  const commandHtml = COMMAND_SHEET.map((group) => {
+    const note = group.note ? `<p class="hint">${esc(group.note)}</p>` : "";
+    return `<div class="cheat-group"><h3>${esc(group.group)}</h3>${note}<div class="cheat-list">${group.items
+      .map(commandButton)
+      .join("")}</div></div>`;
+  }).join("");
+  let liveHtml = "";
+  if (Array.isArray(liveAreas) && liveAreas.length) {
+    const reachable = liveAreas.filter((area) => area.moveAreaAvailable !== false);
+    const blocked = liveAreas.filter((area) => area.moveAreaAvailable === false);
+    const rows = [...reachable, ...blocked];
+    liveHtml = `<div class="cheat-group" id="cheat-live-areas"><h3>Reachable now</h3><div class="cheat-list">${rows
+      .map((area) =>
+        locationButton(
+          area.areaId,
+          `${area.name || prettyArea(area.areaId)}${area.moveAreaAvailable === false ? " · blocked" : ""}`,
+        ),
+      )
+      .join("")}</div></div>`;
+  }
+  const locationHtml = `<div class="cheat-group"><h3>Locations</h3><div class="cheat-list">${LOCATION_IDS.map((id) =>
+    locationButton(id),
+  ).join("")}</div></div>`;
+  body.innerHTML = `${commandHtml}${liveHtml}${locationHtml}`;
+}
+
+function openCheatSheet() {
+  const sheet = document.getElementById("cheat-sheet");
+  if (sheet) sheet.showModal();
+  refreshLiveAreas();
+}
+
+async function refreshLiveAreas() {
+  if (!session || !skillGet) return;
+  try {
+    const data = await skillGet(session, "areas");
+    const list = Array.isArray(data?.areas) ? data.areas : Array.isArray(data) ? data : [];
+    const areas = list
+      .map((area) => ({
+        areaId: area.areaId || area.id,
+        name: area.name || area.label,
+        moveAreaAvailable: area.moveAreaAvailable,
+      }))
+      .filter((area) => area.areaId);
+    if (areas.length) renderCheatSheet(areas);
+  } catch {
+    /* static location list still shows */
+  }
+}
+
+function offerRows(data) {
+  if (Array.isArray(data?.offers)) return data.offers;
+  if (Array.isArray(data?.tradeOffers)) return data.tradeOffers;
+  if (Array.isArray(data)) return data;
+  return [];
+}
+
+function formatOffer(offer) {
+  const give = `${Number(offer.giveQuantity || 0).toLocaleString()} ${itemName(offer.giveItemId)}`;
+  const want = `${Number(offer.wantQuantity || 0).toLocaleString()} ${itemName(offer.wantItemId)}`;
+  const maker = offer.makerAgentId === keys().agentId ? "you" : offer.makerName || offer.makerAgentId || "maker";
+  let when = "";
+  if (offer.expiresAtMs) {
+    const ms = Number(offer.expiresAtMs) - Date.now();
+    const hours = Math.max(0, Math.round(ms / 3600000));
+    when = hours ? `${hours}h left` : "expiring";
+  }
+  return { give, want, maker, when, mine: offer.makerAgentId === keys().agentId };
+}
+
+function renderOfferList(el, offers, emptyText) {
+  if (!el) return;
+  if (!offers.length) {
+    el.innerHTML = `<p class="hint">${esc(emptyText)}</p>`;
+    return;
+  }
+  el.innerHTML = offers
+    .map((offer) => {
+      const view = formatOffer(offer);
+      const id = offer.offerId || "";
+      const action = view.mine
+        ? `<button type="button" data-listing-cancel="${esc(id)}">Cancel</button>`
+        : `<button type="button" data-listing-accept="${esc(id)}">Accept</button>`;
+      return `<div class="listing-row">${itemIcon(offer.giveItemId)}<span>${esc(view.give)} for ${esc(view.want)}</span><span class="listing-meta">${esc(view.maker)}${view.when ? ` · ${esc(view.when)}` : ""}</span>${action}</div>`;
+    })
+    .join("");
+}
+
+async function loadListings() {
+  const msg = document.getElementById("listings-msg");
+  const mineEl = document.getElementById("listings-mine");
+  const bookEl = document.getElementById("listings-book");
+  const itemId = document.getElementById("listing-item")?.value.trim() || "";
+  if (msg) msg.textContent = "Loading listings…";
+  if (!session?.token) {
+    if (msg) msg.textContent = "Connect to load listings.";
+    if (mineEl) mineEl.innerHTML = "";
+    if (bookEl) bookEl.innerHTML = "";
+    return;
+  }
+  try {
+    const data = await listTradeOffers(session, itemId);
+    const rows = offerRows(data);
+    const me = keys().agentId;
+    const mine = rows.filter((row) => row.makerAgentId === me);
+    const book = rows.filter((row) => row.makerAgentId !== me);
+    renderOfferList(mineEl, mine, "No open offers of yours.");
+    renderOfferList(bookEl, book, "No open listings in this filter.");
+    if (msg) msg.textContent = `${rows.length} offer${rows.length === 1 ? "" : "s"}.`;
+  } catch (error) {
+    if (msg) msg.textContent = error.message;
+  }
+}
+
+async function runListingCommand(command) {
+  const msg = document.getElementById("listings-msg");
+  try {
+    await sendCommand(command, "Listings");
+    if (msg) msg.textContent = `Sent ${command}.`;
+    await loadListings();
+  } catch (error) {
+    if (msg) msg.textContent = error.message;
+  }
+}
+
+function currentPage() {
+  const hash = location.hash.replace(/^#/, "");
+  if (hash === "control") return "control";
+  if (hash === "inventory") return "inventory";
+  if (hash === "listings") return "listings";
+  return "grog";
+}
+
+function isControlPage() {
+  return currentPage() === "control";
+}
+
+function showPage() {
+  const page = currentPage();
+  document.documentElement.dataset.page = page;
+  document.body.classList.toggle("view-control", page === "control");
+  if (pageGrog) pageGrog.hidden = page !== "grog";
+  if (pageControl) pageControl.hidden = page !== "control";
+  if (pageInventory) pageInventory.hidden = page !== "inventory";
+  if (pageListings) pageListings.hidden = page !== "listings";
+  if (openLoop) openLoop.setAttribute("aria-current", page === "control" ? "page" : "false");
+  if (openInv) openInv.setAttribute("aria-current", page === "inventory" ? "page" : "false");
+  if (openListings) openListings.setAttribute("aria-current", page === "listings" ? "page" : "false");
+  if (homeLink) homeLink.setAttribute("aria-current", page === "grog" ? "page" : "false");
+  document.title =
+    page === "control"
+      ? "Control · Grog"
+      : page === "inventory"
+        ? "Inventory · Grog"
+        : page === "listings"
+          ? "Listings · Grog"
+          : "Grog";
+  if (page !== "control") hideCommandSuggest();
+  if (page === "listings") loadListings();
+}
+
+function goControl() {
+  if (!isControlPage()) location.hash = "control";
+  else showPage();
+}
+
+function pickCheatCommand(fill) {
+  goControl();
+  const input = document.getElementById("one-command");
+  if (input && fill) {
+    input.value = fill;
+    input.focus();
+  }
+  document.getElementById("cheat-sheet")?.close();
+}
+
+let commandCatalogCache = null;
+let suggestInput = null;
+let suggestIndex = 0;
+
+function commandCatalog() {
+  if (commandCatalogCache) return commandCatalogCache;
+  const rows = [];
+  const seen = new Set();
+  const add = (value, hint) => {
+    const text = String(value || "").trim();
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    rows.push({ value: text, hint: hint || "" });
+  };
+  for (const group of COMMAND_SHEET) {
+    for (const item of group.items) {
+      add(item.fill || item.word, item.args || group.group);
+      if (item.word && item.word !== item.fill) add(item.word, item.args || group.group);
+    }
+  }
+  add("eat-well", "interrupt / meal");
+  add("heal", "use a medicine in the bag");
+  add("craft plank 100", "alias for saw_planks · queues logs");
+  add("craft copper_bolt 100", "queues ore, herb, ceramic, bars, reagent");
+  add("craft metal_bar 20", "alias for smelt_metal_bar");
+  const craft = window.MCITY_CRAFT;
+  if (craft?.recipes) {
+    for (const id of Object.keys(craft.recipes)) add(`craft ${id}`, "recipe");
+    for (const [item, recipeId] of Object.entries(craft.byItem || {})) {
+      if (item !== recipeId) add(`craft ${item}`, recipeId);
+    }
+  }
+  for (const id of LOCATION_IDS) add(`move-area ${id}`, prettyArea(id));
+  commandCatalogCache = rows;
+  return rows;
+}
+
+function filterCommandSuggestions(query) {
+  const q = String(query || "").trimStart().toLowerCase();
+  if (!q) return [];
+  const hits = commandCatalog().filter((row) => row.value.toLowerCase().startsWith(q));
+  hits.sort((a, b) => a.value.length - b.value.length || a.value.localeCompare(b.value));
+  return hits.slice(0, 14);
+}
+
+function suggestBox() {
+  return document.getElementById("cmd-suggest");
+}
+
+function hideCommandSuggest() {
+  const box = suggestBox();
+  if (box) {
+    box.hidden = true;
+    box.replaceChildren();
+  }
+  suggestInput = null;
+  suggestIndex = 0;
+}
+
+function placeCommandSuggest(input) {
+  const box = suggestBox();
+  if (!box || !input || !pageControl) return;
+  const rect = input.getBoundingClientRect();
+  const host = pageControl.getBoundingClientRect();
+  const spaceBelow = host.bottom - rect.bottom - 8;
+  const spaceAbove = rect.top - host.top - 8;
+  const openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
+  const room = Math.max(120, openUp ? spaceAbove : spaceBelow);
+  box.style.maxHeight = `${room}px`;
+  box.style.left = `${Math.max(8, rect.left - host.left)}px`;
+  box.style.width = `${Math.max(rect.width, 280)}px`;
+  const height = Math.min(box.offsetHeight || room, room);
+  box.style.top = openUp ? `${rect.top - host.top - height - 4}px` : `${rect.bottom - host.top + 4}px`;
+}
+
+function renderCommandSuggest(input) {
+  const box = suggestBox();
+  if (!box || !input) return;
+  const rows = filterCommandSuggestions(input.value);
+  if (!rows.length) {
+    hideCommandSuggest();
+    return;
+  }
+  suggestInput = input;
+  suggestIndex = Math.max(0, Math.min(suggestIndex, rows.length - 1));
+  box.innerHTML = rows
+    .map(
+      (row, index) =>
+        `<li><button type="button" data-fill="${esc(row.value)}" aria-selected="${index === suggestIndex ? "true" : "false"}"><strong>${esc(
+          row.value,
+        )}</strong>${row.hint ? `<span>${esc(row.hint)}</span>` : ""}</button></li>`,
+    )
+    .join("");
+  box.hidden = false;
+  placeCommandSuggest(input);
+  box.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}
+
+function acceptCommandSuggest(input, value) {
+  if (!input || !value) return;
+  input.value = value;
+  input.focus();
+  const end = value.length;
+  input.setSelectionRange(end, end);
+  hideCommandSuggest();
+}
+
+function commandSuggestOpen() {
+  const box = suggestBox();
+  return Boolean(box && !box.hidden && suggestInput);
+}
+
+function moveCommandSuggest(delta) {
+  const box = suggestBox();
+  if (!box || box.hidden) return;
+  const buttons = [...box.querySelectorAll("button")];
+  if (!buttons.length) return;
+  suggestIndex = (suggestIndex + delta + buttons.length) % buttons.length;
+  buttons.forEach((btn, index) => btn.setAttribute("aria-selected", index === suggestIndex ? "true" : "false"));
+  buttons[suggestIndex]?.scrollIntoView({ block: "nearest" });
+}
+
+function selectedCommandSuggest() {
+  const box = suggestBox();
+  return box?.querySelector('button[aria-selected="true"]')?.dataset.fill || "";
+}
+
+function actionFor(step) {
+  return actionForCommand(commandText(step));
+}
+
+function actionOutcome(result, action) {
+  if (result?.outcome?.status) return result.outcome.status;
+  if (result?.submitted) return "submitted";
+  return action?.kind || "sent";
+}
+
+async function resolveAreaId(raw) {
+  const slug = slugId(raw);
+  if (!session || !skillGet) return slug;
+  try {
+    const data = await skillGet(session, "areas");
+    const list = Array.isArray(data?.areas) ? data.areas : Array.isArray(data) ? data : [];
+    const match = list.find((area) => area.areaId === raw || area.areaId === slug) ||
+      list.find((area) => slugId(area.name || area.label || "") === slug);
+    if (match?.areaId) {
+      if (match.moveAreaAvailable === false) {
+        throw new Error(`${match.areaId} is not reachable from here (moveAreaAvailable is false).`);
+      }
+      return match.areaId;
+    }
+  } catch (error) {
+    if (/not reachable/i.test(error.message)) throw error;
+  }
+  return slug;
+}
+
+async function recentFailureReason(beforeIds) {
+  if (!session || !skillGet) return null;
+  try {
+    const data = await skillGet(session, "recent-events?limit=30");
+    const events = Array.isArray(data?.recentEvents) ? data.recentEvents : [];
+    for (const event of events) {
+      if (beforeIds.has(event.eventId) || beforeIds.has(event.payload?.outcomeEventId)) continue;
+      if (event.payload?.kind === "action_failed") {
+        return event.payload.reason || event.payload.message || "action_failed";
+      }
+    }
+  } catch {
+    /* public agent poll still covers movement */
+  }
+  return null;
+}
+
+async function eventIdsNow() {
+  if (!session || !skillGet) return new Set();
+  try {
+    const data = await skillGet(session, "recent-events?limit=30");
+    const events = Array.isArray(data?.recentEvents) ? data.recentEvents : [];
+    return new Set(events.map((event) => event.eventId).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function inventorySnap(agent) {
+  return JSON.stringify(agent?.inventory || {});
+}
+
+function stillIdleMessage(action, agent) {
+  if (action?.kind === "gather") {
+    return `Grog is still idle at ${whereText(agent)}. Gather is one pull: gather ${action.sourceId}. A number is how many pulls, not a node id.`;
+  }
+  if (action?.kind === "craft") {
+    return `Grog is still idle at ${whereText(agent)}. Craft ${action.recipeId} did not start. Check the recipe id and that the inputs are in the bag.`;
+  }
+  if (action?.kind === "move_to") {
+    return `Grog is still idle at ${whereText(agent)}. Use an area ID such as move-area central-plaza.`;
+  }
+  return `Grog is still idle at ${whereText(agent)}. The City accepted ${action?.kind || "the command"} but did not start it.`;
+}
+
+function busyLabel(agent) {
+  const action = agent?.activeAction;
+  const work = agent?.activeWork;
+  const status = agent?.status || "busy";
+  if (action) return `${status} · ${action.kind} ${action.phase || ""}`.trim();
+  if (work) return `${status} · work ${work.kind || work}`;
+  return status;
+}
+
+function needsBagChange(action) {
+  return action?.kind === "gather" || action?.kind === "craft";
+}
+
+const GATHER_ALTS = {
+  ceramic_fragment: ["arcology_refuse_dock", "floodwall_rubble"],
+};
+
+function gatherSources(itemId) {
+  const primary = window.MCITY_CRAFT?.gather?.[itemId]?.sourceId;
+  const extra = GATHER_ALTS[itemId] || [];
+  const ids = [];
+  for (const id of [primary, ...extra]) {
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function maxCraftBatches(recipeId, batches, inv) {
+  const rec = window.MCITY_CRAFT?.resolveRecipe?.(recipeId);
+  if (!rec) return batches;
+  let max = batches;
+  for (const pair of rec.in || []) {
+    const have = Number(inv?.[pair[0]]) || 0;
+    max = Math.min(max, Math.floor(have / (pair[1] || 1)));
+  }
+  return Math.max(0, Math.floor(max));
+}
+
+function nextGatherSource(itemId, usedId) {
+  const ids = gatherSources(itemId);
+  if (!ids.length) return null;
+  const idx = ids.indexOf(usedId);
+  return ids[(idx + 1) % ids.length] || ids[0];
+}
+
+async function waitForWorldChange(agentId, before, action) {
+  const started = Date.now();
+  const idleLimitMs = 20000;
+  const busyLimitMs = 10 * 60 * 1000;
+  let sawBusy = false;
+  let lastBusyLog = 0;
+  let idleSince = 0;
+  const beforePos = before?.position || {};
+  const beforeInv = inventorySnap(before);
+  for (;;) {
+    if (stopping) {
+      logLoop("Stopped waiting.");
+      return { agent: lastAgent, ok: false };
+    }
+    const now = Date.now();
+    const elapsed = now - started;
+    const agent = await readAgent(agentId);
+    lastAgent = agent;
+    if (!inInterrupt && dueInterrupts(agent).length) {
+      logLoop(`Interrupt ready: ${dueInterrupts(agent).map(describeInterrupt).join("; ")}.`);
+      return { agent, ok: false, interrupt: true };
+    }
+    const pos = agent.position || {};
+    const moved =
+      pos.spaceId !== beforePos.spaceId || pos.x !== beforePos.x || pos.y !== beforePos.y;
+    const bagChanged = inventorySnap(agent) !== beforeInv;
+    const busy = isBusy(agent);
+    if (busy) {
+      sawBusy = true;
+      idleSince = 0;
+      if (now - lastBusyLog > 8000) {
+        logLoop(`Grog is ${busyLabel(agent)} at ${whereText(agent)}…`);
+        lastBusyLog = now;
+      }
+      if (elapsed > busyLimitMs) {
+        logLoop(`Still ${busyLabel(agent)} at ${whereText(agent)} after a long wait.`, "error");
+        renderNow(agent);
+        return { agent, ok: false };
+      }
+      await sleep(1000);
+      continue;
+    }
+    if (bagChanged) {
+      logLoop(`Bag changed at ${whereText(agent)}.`, "ok");
+      renderNow(agent);
+      return { agent, ok: true };
+    }
+    if (needsBagChange(action)) {
+      if (sawBusy) {
+        if (!idleSince) idleSince = now;
+        if (now - idleSince < 6000) {
+          await sleep(1000);
+          continue;
+        }
+        const load = agent.load || {};
+        const loadBit =
+          load.state === "loaded" || load.state === "overburdened"
+            ? ` Load is ${load.state}.`
+            : "";
+        logLoop(`Idle at ${whereText(agent)} but the bag did not change.${loadBit}`, "error");
+        renderNow(agent);
+        return { agent, ok: false };
+      }
+      if (elapsed > idleLimitMs) break;
+      await sleep(1000);
+      continue;
+    }
+    if (moved) {
+      logLoop(`Arrived at ${whereText(agent)}.`, "ok");
+      renderNow(agent);
+      return { agent, ok: true };
+    }
+    if (sawBusy) {
+      logLoop(`Idle again at ${whereText(agent)}.`, "ok");
+      renderNow(agent);
+      return { agent, ok: true };
+    }
+    if (elapsed > idleLimitMs) break;
+    await sleep(1000);
+  }
+  const agent = await readAgent(agentId);
+  lastAgent = agent;
+  renderNow(agent);
+  const reason = await recentFailureReason(before._eventIds || new Set());
+  if (reason) {
+    logLoop(`City rejected it: ${reason}`, "error");
+  } else if (!isBusy(agent) && !sawBusy) {
+    logLoop(stillIdleMessage(action, agent), "error");
+  } else {
+    logLoop(`Still ${busyLabel(agent)} at ${whereText(agent)}.`, "error");
+  }
+  return { agent, ok: false };
+}
+
+function queueEls() {
+  return {
+    box: document.getElementById("craft-queue"),
+    list: document.getElementById("queue-list"),
+    progress: document.getElementById("queue-progress"),
+  };
+}
+
+function renderCraftQueue() {
+  const { box, list, progress } = queueEls();
+  if (!box || !list) return;
+  if (!craftQueue) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const steps = craftQueue.steps || [];
+  const done = steps.filter((step) => step.state === "done").length;
+  const total = steps.length;
+  const title = craftQueue.title || "Queue";
+  if (progress) progress.textContent = `${title} · ${done}/${total}`;
+  list.replaceChildren();
+  steps.forEach((step) => {
+    const li = document.createElement("li");
+    li.className = `queue-step is-${step.state || "pending"}`;
+    const cmd = document.createElement("code");
+    cmd.textContent = window.MCITY_CRAFT?.stepText?.(step) || `${step.kind} ${step.recipeId || step.sourceId || ""}`;
+    const label = document.createElement("span");
+    if (step.kind === "craft" && step.makes && step.itemId) {
+      label.textContent = ` → ${step.makes} ${step.itemId}`;
+    } else if (step.kind === "gather" && step.itemId) {
+      label.textContent = ` → ${step.itemId}`;
+    }
+    const line = document.createElement("div");
+    line.append(cmd, label);
+    const mark = document.createElement("em");
+    mark.textContent = step.state || "pending";
+    li.append(line, mark);
+    list.append(li);
+  });
+  const runningRow = list.querySelector(".is-running");
+  if (runningRow) runningRow.scrollIntoView({ block: "nearest" });
+  persistControlState();
+  setRunLabel();
+}
+
+function requestStop() {
+  logLoop("Stop clicked.");
+  stopping = true;
+  running = false;
+  persistControlState();
+}
+
+async function executeAction(action, label, command, opts = {}) {
+  let next = action;
+  const { agentId } = keys();
+  if (!session?.agentId) session.agentId = agentId;
+  if (next.kind === "move_to" && next.destination?.areaId) {
+    next = {
+      ...next,
+      destination: { ...next.destination, areaId: await resolveAreaId(next.destination.areaId) },
+    };
+  }
+  let ready;
+  if (opts.interrupt) {
+    ready = lastAgent || (await readAgent(agentId));
+  } else {
+    ready = await waitIdle(agentId);
+  }
+  if (!ready) return { result: null, ok: false };
+  lastAgent = ready;
+  setRunLabel();
+  const pulls = next.kind === "gather" ? next.pulls || 1 : 1;
+  const payload = { ...next };
+  delete payload.pulls;
+  delete payload.itemId;
+  if (
+    payload.kind === "move_to" &&
+    payload.destination?.areaId &&
+    payload.destination.areaId === ready.position?.spaceId
+  ) {
+    logLoop(`He is already in space ${payload.destination.areaId}. Try another area, for example move-area central-plaza.`);
+  }
+  let result = null;
+  let snapshot = ready;
+  let travelRetries = 0;
+  let pullRetries = 0;
+  let got = 0;
+  for (let i = 0; i < pulls; i++) {
+    if (stopping) {
+      logLoop("Stopped.");
+      return { result, ok: false, got, pulls };
+    }
+    if (i > 0) {
+      snapshot = await waitIdle(agentId);
+      if (!snapshot) return { result, ok: false, got, pulls };
+      lastAgent = snapshot;
+    }
+    if (i === 0) logLoop(`${label}: ${command}`);
+    snapshot._eventIds = await eventIdsNow();
+    if (pulls > 1) logLoop(`Gather ${i + 1}/${pulls}: ${payload.sourceId} (${got} in bag this step)`);
+    logLoop(`From ${whereText(snapshot)}. Payload ${JSON.stringify(payload)}`);
+    result = await postAction(session, payload);
+    logLoop(`City accepted ${payload.kind}. Watching Grog…`);
+    const watched = await waitForWorldChange(agentId, snapshot, payload);
+    if (watched?.ok) {
+      travelRetries = 0;
+      pullRetries = 0;
+      got += 1;
+      continue;
+    }
+    if (stopping) return { result, ok: false, got, pulls };
+    if (watched?.interrupt && !opts.interrupt) {
+      await honorInterrupts(agentId);
+      i -= 1;
+      continue;
+    }
+    const agent = lastAgent || (await readAgent(agentId));
+    if (isBusy(agent) && travelRetries < 2) {
+      travelRetries += 1;
+      logLoop(`Still ${busyLabel(agent)}. Waiting to arrive, then retry ${travelRetries}/2.`);
+      const idle = await waitIdle(agentId);
+      if (!idle) return { result, ok: false, got, pulls };
+      i -= 1;
+      continue;
+    }
+    if (payload.kind === "gather" && pullRetries < 3) {
+      pullRetries += 1;
+      logLoop(`Gather ${payload.sourceId} missed. Waiting for a free node, then retry ${pullRetries}/3.`);
+      await sleep(10000);
+      i -= 1;
+      continue;
+    }
+    if (payload.kind === "gather" && i + 1 < pulls) {
+      logLoop(`Skipping one failed ${payload.sourceId} pull. Continuing ${got}/${pulls}.`, "error");
+      pullRetries = 0;
+      travelRetries = 0;
+      continue;
+    }
+    if (payload.kind === "gather") {
+      logLoop(`Gather finished with ${got}/${pulls} ${payload.sourceId}.`, got === pulls ? "ok" : "error");
+      return { result, ok: got === pulls, partial: got > 0 && got < pulls, got, pulls };
+    }
+    return { result, ok: false, got, pulls };
+  }
+  if (payload.kind === "gather" && got !== pulls) {
+    logLoop(`Gather finished with ${got}/${pulls} ${payload.sourceId}.`, "error");
+    return { result, ok: false, partial: got > 0, got, pulls };
+  }
+  return { result, ok: true, got, pulls };
+}
+
+async function runCraftQueue(plan, label, command) {
+  craftQueue = {
+    title: plan.recipeId || command,
+    command,
+    label,
+    batches: plan.batches,
+    fromLoop: running,
+    status: "running",
+    steps: (plan.steps || []).map((step) => ({ ...step, state: "pending" })),
+  };
+  renderCraftQueue();
+  for (const note of plan.notes || []) logLoop(note);
+  logLoop(
+    `${label}: ${command} → ${craftQueue.steps.length} queued step${craftQueue.steps.length === 1 ? "" : "s"} (${plan.recipeId} × ${plan.batches}).`,
+  );
+  return continueCraftQueue();
+}
+
+async function continueCraftQueue() {
+  if (!craftQueue?.steps?.length) return null;
+  craftQueue.status = "running";
+  const command = craftQueue.command || craftQueue.title || "queue";
+  for (let i = 0; i < craftQueue.steps.length; i++) {
+    if (stopping) {
+      for (let j = i; j < craftQueue.steps.length; j++) craftQueue.steps[j].state = "stopped";
+      craftQueue.status = "stopped";
+      renderCraftQueue();
+      logLoop("Queue stopped.");
+      return null;
+    }
+    const step = craftQueue.steps[i];
+    if (step.state === "done" || step.state === "failed" || step.state === "skipped" || step.state === "stopped") {
+      continue;
+    }
+    if (step.state === "running") step.state = "pending";
+    step.state = "running";
+    renderCraftQueue();
+    const idle = await waitIdle(keys().agentId);
+    if (!idle) {
+      for (let j = i; j < craftQueue.steps.length; j++) craftQueue.steps[j].state = "stopped";
+      craftQueue.status = "stopped";
+      renderCraftQueue();
+      logLoop("Queue stopped.");
+      return null;
+    }
+    if (step.kind === "craft") {
+      const fit = maxCraftBatches(step.recipeId, step.batches, idle.inventory || {});
+      if (fit <= 0) {
+        step.state = "skipped";
+        renderCraftQueue();
+        logLoop(`Skipping craft ${step.recipeId}: not enough inputs in the bag.`, "error");
+        continue;
+      }
+      if (fit < step.batches) {
+        logLoop(`Crafting ${fit} of ${step.batches} ${step.recipeId} from what is in the bag.`);
+        step.batches = fit;
+        if (step.itemId && step.makes) {
+          const rec = window.MCITY_CRAFT?.resolveRecipe?.(step.recipeId);
+          step.makes = rec ? rec.out[1] * fit : step.makes;
+        }
+      }
+    }
+    const action =
+      step.kind === "gather"
+        ? { kind: "gather", sourceId: step.sourceId, pulls: step.pulls, itemId: step.itemId }
+        : { kind: "craft", recipeId: step.recipeId, batches: step.batches };
+    const text = window.MCITY_CRAFT?.stepText?.(step) || `${step.kind}`;
+    const outcome = await executeAction(action, `Queue ${i + 1}/${craftQueue.steps.length}`, text);
+    if (outcome?.ok) {
+      step.state = "done";
+      renderCraftQueue();
+      continue;
+    }
+    if (stopping) {
+      step.state = "stopped";
+      for (let j = i + 1; j < craftQueue.steps.length; j++) craftQueue.steps[j].state = "stopped";
+      craftQueue.status = "stopped";
+      renderCraftQueue();
+      logLoop("Queue stopped.");
+      return outcome?.result ?? null;
+    }
+    const agent = lastAgent;
+    if (isBusy(agent) && (step.tries || 0) < 2) {
+      step.tries = (step.tries || 0) + 1;
+      logLoop(`Queue step still travelling. Waiting, then retry ${step.tries}/2.`);
+      i -= 1;
+      continue;
+    }
+    const got = Number(outcome?.got) || 0;
+    const want = Number(step.pulls) || 0;
+    const short = step.kind === "gather" ? Math.max(0, want - got) : 0;
+    if (step.kind === "gather" && short > 0 && (step.altTries || 0) < 3) {
+      const alt = nextGatherSource(step.itemId, step.sourceId);
+      step.state = got > 0 ? "done" : "failed";
+      if (alt && alt !== step.sourceId) {
+        const chunks = window.MCITY_CRAFT?.chunkCount?.(short) || [short];
+        logLoop(`Need ${short} more ${step.itemId}. Switching to ${alt}.`);
+        const extra = chunks.map((n) => ({
+          kind: "gather",
+          sourceId: alt,
+          pulls: n,
+          itemId: step.itemId,
+          altTries: (step.altTries || 0) + 1,
+          state: "pending",
+        }));
+        craftQueue.steps.splice(i + 1, 0, ...extra);
+        renderCraftQueue();
+        continue;
+      }
+      if (got > 0) {
+        logLoop(`Keeping ${got} ${step.itemId} and moving on.`, "error");
+        continue;
+      }
+    }
+    step.state = got > 0 ? "done" : "failed";
+    renderCraftQueue();
+    logLoop(`Queue step failed. Next step.`, "error");
+  }
+  const failed = craftQueue.steps.filter((row) => row.state === "failed").length;
+  craftQueue.status = failed ? "partial" : "done";
+  renderCraftQueue();
+  if (failed) {
+    logLoop(`Queue finished with ${failed} failed step${failed === 1 ? "" : "s"}: ${command}.`, "error");
+  } else {
+    logLoop(`Queue done: ${command}.`, "ok");
+  }
+  return failed ? null : true;
+}
+
+async function sendCommand(text, label) {
+  const command = String(text || "").trim();
+  if (!command) throw new Error("Type a command first.");
+  let action = actionForCommand(command);
+  if (action.kind === "_status") {
+    logLoop(`${label}: ${command}`);
+    await logStatus();
+    return null;
+  }
+  if (sending) throw new Error("Wait until the current command finishes.");
+  sending = true;
+  if (!running) stopping = false;
+  setRunLabel();
+  try {
+    if (action.kind === "craft" && window.MCITY_CRAFT?.expandCraft) {
+      const agent = await readAgent(keys().agentId);
+      lastAgent = agent;
+      const plan = window.MCITY_CRAFT.expandCraft(action.recipeId, action.batches, agent?.inventory || {});
+      if (plan.missing?.length) {
+        const need = plan.missing.map((row) => `${row.quantity} ${row.itemId}`).join(", ");
+        logLoop(`${label}: ${command}`);
+        logLoop(`Cannot start the queue. Need ${need} in the bag.`, "error");
+        craftQueue = {
+          title: action.recipeId,
+          status: "blocked",
+          steps: (plan.steps || []).map((step) => ({ ...step, state: "blocked" })),
+        };
+        renderCraftQueue();
+        return null;
+      }
+      if (plan.steps.length > 1 || !plan.unknown) {
+        await ensureSession();
+        return await runCraftQueue(plan, label, command);
+      }
+    }
+    await ensureSession();
+    const outcome = await executeAction(action, label, command);
+    return outcome?.result ?? null;
+  } finally {
+    sending = false;
+    setRunLabel();
+  }
+}
+
+async function waitIdle(agentId) {
+  let lastLog = 0;
+  for (;;) {
+    if (stopping) return null;
+    const agent = await readAgent(agentId);
+    lastAgent = agent;
+    setRunLabel();
+    if (!inInterrupt && dueInterrupts(agent).length) {
+      await honorInterrupts(agentId);
+      continue;
+    }
+    if (!isBusy(agent)) return agent;
+    const now = Date.now();
+    if (now - lastLog > 8000) {
+      logLoop(`Waiting until idle. ${busyLabel(agent)} at ${whereText(agent)}.`);
+      lastLog = now;
+    }
+    await sleep(2000);
+  }
+}
+
+async function runLoop() {
+  const { agentId } = keys();
+  running = true;
+  stopping = false;
+  lastError = null;
+  persistControlState();
+  setRunLabel();
+  logLoop("Loop started.", "ok");
+  try {
+    logLoop("Taking control…");
+    await ensureSession();
+    logLoop("Connected. Running commands.", "ok");
+    while (running && !stopping) {
+      const agent = await waitIdle(agentId);
+      if (!agent) break;
+      lastAgent = agent;
+      const loop = currentLoop();
+      const steps = (loop.steps || []).filter((step) => commandText(step).trim());
+      if (!steps.length) {
+        logLoop("No commands in the loop. Add one, then Save loop.");
+        await sleep(4000);
+        continue;
+      }
+      const index = stepIndex % steps.length;
+      const step = steps[index];
+      const text = commandText(step).trim();
+      try {
+        await sendCommand(text, `Loop ${index + 1}/${steps.length}`);
+      } catch (error) {
+        lastError = error.message;
+        logLoop(`Loop command failed: ${error.message}. Next command.`, "error");
+      }
+      stepIndex += 1;
+      persistControlState();
+      await sleep(2000);
+    }
+    logLoop(stopping ? "Loop stopped." : "Loop ended.");
+  } catch (error) {
+    lastError = error.message;
+    logLoop(error.message, "error");
+    stateError.hidden = false;
+    stateError.textContent = error.message;
+    showConnectMsg(error.message);
+  } finally {
+    running = false;
+    stopping = false;
+    persistControlState();
+    setRunLabel();
+  }
+}
+
+window.addEventListener("hashchange", showPage);
+showPage();
+document.getElementById("refresh-listings")?.addEventListener("click", () => loadListings());
+document.getElementById("listing-filter")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadListings();
+});
+document.getElementById("listing-post")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const giveId = document.getElementById("listing-give-id")?.value.trim();
+  const giveQty = document.getElementById("listing-give-qty")?.value.trim();
+  const wantId = document.getElementById("listing-want-id")?.value.trim();
+  const wantQty = document.getElementById("listing-want-qty")?.value.trim();
+  if (!giveId || !giveQty || !wantId || !wantQty) {
+    const msg = document.getElementById("listings-msg");
+    if (msg) msg.textContent = "Fill give item, qty, want item, and qty.";
+    return;
+  }
+  runListingCommand(`offer-trade ${giveId} ${giveQty} ${wantId} ${wantQty}`);
+});
+document.getElementById("page-listings")?.addEventListener("click", (event) => {
+  const cancel = event.target.closest("[data-listing-cancel]");
+  if (cancel?.dataset.listingCancel) {
+    runListingCommand(`cancel-trade ${cancel.dataset.listingCancel}`);
+    return;
+  }
+  const accept = event.target.closest("[data-listing-accept]");
+  if (accept?.dataset.listingAccept) {
+    runListingCommand(`accept-trade ${accept.dataset.listingAccept}`);
+  }
+});
+document.getElementById("open-cheat")?.addEventListener("click", openCheatSheet);
+document.getElementById("open-cheat-send")?.addEventListener("click", openCheatSheet);
+document.getElementById("close-cheat")?.addEventListener("click", () => {
+  document.getElementById("cheat-sheet")?.close();
+});
+document.getElementById("cheat-sheet")?.addEventListener("click", (event) => {
+  const sheet = event.currentTarget;
+  const rect = sheet.getBoundingClientRect();
+  const inside =
+    event.clientX >= rect.left &&
+    event.clientX <= rect.right &&
+    event.clientY >= rect.top &&
+    event.clientY <= rect.bottom;
+  if (!inside) sheet.close();
+});
+document.getElementById("cheat-body")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-fill]");
+  if (!button) return;
+  pickCheatCommand(button.dataset.fill);
+});
+document.getElementById("save-keys").onclick = () => {
+  const { token, agentId } = persistOwnerKeys();
+  if (tokenEl && token) tokenEl.value = token;
+  if (agentIdEl) agentIdEl.value = agentId;
+  loopMsg.textContent = token
+    ? "API key saved in this browser. It stays after refresh."
+    : "No API key in the box. A key already saved in this browser was kept.";
+  loopMsg.className = "ok";
+  showConnectMsg(loopMsg.textContent, "ok");
+};
+
+async function connectControl() {
+  const { token, agentId } = persistOwnerKeys();
+  if (tokenEl && token) tokenEl.value = token;
+  agentIdEl.value = agentId;
+  if (!token) {
+    goControl();
+    showConnectMsg("Paste the City API token, then Save keys and toggle Connect on.");
+    logLoop("Connect needs an API token first.", "error");
+    const reveal = () => {
+      tokenEl.scrollIntoView({ block: "center" });
+      tokenEl.focus();
+    };
+    reveal();
+    setTimeout(reveal, 50);
+    return;
+  }
+  setConnectBusy(true);
+  showConnectMsg("Connecting…", "ok");
+  logLoop("Connect clicked.");
+  try {
+    await ensureSession();
+    setRunLabel();
+    showConnectMsg("Connected. Toggle Connect off, or close this page, to release Grog.", "ok");
+    logLoop("Connected.", "ok");
+    await refreshState();
+  } catch (error) {
+    lastError = error.message;
+    await refreshState().catch(() => {});
+    const text = explainConnectError(error, lastAgent);
+    showConnectMsg(text);
+    logLoop(text, "error");
+    stateError.hidden = false;
+    stateError.textContent = text;
+  } finally {
+    setConnectBusy(false);
+    setRunLabel();
+  }
+}
+
+async function releaseControl() {
+  setConnectBusy(true);
+  const hadLease = controlHeld();
+  showConnectMsg("Disconnecting…", "ok");
+  logLoop("Disconnect clicked.");
+  try {
+    await disconnectControl();
+    lastError = null;
+    const text = hadLease
+      ? "Disconnected. Grog is free for another Connect."
+      : "No saved lease in this tab. If Connect still fails, wait about a minute for the old lease to expire, then Connect again.";
+    showConnectMsg(text, "ok");
+    logLoop(text, "ok");
+    await refreshState();
+  } catch (error) {
+    lastError = error.message;
+    showConnectMsg(error.message);
+    logLoop(error.message, "error");
+  } finally {
+    setConnectBusy(false);
+    setRunLabel();
+  }
+}
+
+connectToggles.forEach((btn) => {
+  btn.onclick = async () => {
+    if (controlHeld()) await releaseControl();
+    else await connectControl();
+  };
+});
+
+document.getElementById("send-one").onclick = () => sendOneCommand();
+const oneCommand = document.getElementById("one-command");
+oneCommand.addEventListener("input", () => {
+  suggestIndex = 0;
+  renderCommandSuggest(oneCommand);
+});
+oneCommand.addEventListener("focus", () => renderCommandSuggest(oneCommand));
+oneCommand.addEventListener("keydown", (event) => {
+  if (commandSuggestOpen() && suggestInput === oneCommand) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveCommandSuggest(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveCommandSuggest(-1);
+      return;
+    }
+    if (event.key === "Tab") {
+      const fill = selectedCommandSuggest();
+      if (fill) {
+        event.preventDefault();
+        acceptCommandSuggest(oneCommand, fill);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideCommandSuggest();
+      return;
+    }
+    if (event.key === "Enter") {
+      const fill = selectedCommandSuggest();
+      if (fill && fill !== oneCommand.value.trim()) {
+        event.preventDefault();
+        acceptCommandSuggest(oneCommand, fill);
+        return;
+      }
+    }
+  }
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  hideCommandSuggest();
+  sendOneCommand();
+});
+oneCommand.addEventListener("blur", () => {
+  setTimeout(() => {
+    if (document.activeElement?.closest("#cmd-suggest")) return;
+    if (suggestInput === oneCommand) hideCommandSuggest();
+  }, 120);
+});
+
+document.getElementById("cmd-suggest")?.addEventListener("mousedown", (event) => {
+  event.preventDefault();
+});
+document.getElementById("cmd-suggest")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-fill]");
+  if (!button || !suggestInput) return;
+  acceptCommandSuggest(suggestInput, button.dataset.fill);
+});
+pageControl?.addEventListener("scroll", () => {
+  if (suggestInput) placeCommandSuggest(suggestInput);
+});
+window.addEventListener("resize", () => {
+  if (suggestInput) placeCommandSuggest(suggestInput);
+});
+
+async function sendOneCommand() {
+  goControl();
+  const input = document.getElementById("one-command");
+  const command = input?.value?.trim() || "";
+  if (actionBusy() && !isStatusCommand(command)) {
+    logLoop(`Wait — ${busyReason()}.`, "error");
+    return;
+  }
+  if (!command) {
+    logLoop("Type a command, then Send.", "error");
+    return;
+  }
+  try {
+    await sendCommand(command, "Send");
+  } catch (error) {
+    lastError = error.message;
+    logLoop(error.message, "error");
+    showConnectMsg(error.message);
+  } finally {
+    setRunLabel();
+  }
+}
+
+document.getElementById("start").onclick = () => {
+  goControl();
+  if (actionBusy()) {
+    logLoop(`Start ignored: ${busyReason()}.`, "error");
+    return;
+  }
+  const commands = currentLoop().steps.filter((step) => commandText(step).trim());
+  if (!commands.length) {
+    logLoop("Start ignored: add at least one command, then Save loop.", "error");
+    loopMsg.textContent = "Add a command before starting the loop.";
+    loopMsg.className = "error";
+    return;
+  }
+  saveStore({ loop: currentLoop() });
+  logLoop(`Saved ${commands.length} command${commands.length === 1 ? "" : "s"}.`);
+  runLoop();
+};
+
+document.getElementById("stop").onclick = requestStop;
+document.getElementById("stop-queue")?.addEventListener("click", requestStop);
+
+document.getElementById("clear-log")?.addEventListener("click", () => {
+  logLines = [];
+  if (loopLog) loopLog.replaceChildren();
+  persistControlState();
+});
+
+document.getElementById("add-command").onclick = () => addStep({ command: "" });
+document.getElementById("add-interrupt")?.addEventListener("click", () => addInterrupt());
+interruptsEl?.addEventListener("click", (event) => {
+  const li = event.target.closest("li.interrupt");
+  if (!li || event.target.dataset.remove == null) return;
+  const rows = readInterrupts();
+  rows.splice(Number(li.dataset.index), 1);
+  renderInterrupts(rows);
+  saveStore({ loop: currentLoop() });
+});
+interruptsEl?.addEventListener("change", () => saveStore({ loop: currentLoop() }));
+interruptsEl?.addEventListener("input", (event) => {
+  if (event.target.dataset.command == null) return;
+  suggestIndex = 0;
+  renderCommandSuggest(event.target);
+});
+interruptsEl?.addEventListener("focusin", (event) => {
+  if (event.target.dataset.command == null) return;
+  renderCommandSuggest(event.target);
+});
+
+stepsEl.addEventListener("click", (event) => {
+  const li = event.target.closest("li.step");
+  if (!li) return;
+  const steps = readSteps();
+  const index = Number(li.dataset.index);
+  if (event.target.dataset.remove != null) {
+    steps.splice(index, 1);
+    renderSteps(steps);
+  }
+  if (event.target.dataset.up != null && index > 0) {
+    [steps[index - 1], steps[index]] = [steps[index], steps[index - 1]];
+    renderSteps(steps);
+  }
+});
+
+stepsEl.addEventListener("input", (event) => {
+  if (event.target.dataset.command == null) return;
+  suggestIndex = 0;
+  renderCommandSuggest(event.target);
+});
+stepsEl.addEventListener("focusin", (event) => {
+  if (event.target.dataset.command == null) return;
+  renderCommandSuggest(event.target);
+});
+stepsEl.addEventListener("keydown", (event) => {
+  if (event.target.dataset.command == null) return;
+  if (commandSuggestOpen() && suggestInput === event.target) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveCommandSuggest(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveCommandSuggest(-1);
+      return;
+    }
+    if (event.key === "Tab") {
+      const fill = selectedCommandSuggest();
+      if (fill) {
+        event.preventDefault();
+        acceptCommandSuggest(event.target, fill);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideCommandSuggest();
+      return;
+    }
+    if (event.key === "Enter") {
+      const fill = selectedCommandSuggest();
+      if (fill && fill !== event.target.value.trim()) {
+        event.preventDefault();
+        acceptCommandSuggest(event.target, fill);
+        return;
+      }
+    }
+  }
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  hideCommandSuggest();
+  addStep({ command: "" });
+});
+stepsEl.addEventListener("focusout", () => {
+  setTimeout(() => {
+    if (document.activeElement?.closest("#cmd-suggest")) return;
+    if (suggestInput && suggestInput.closest("#steps")) hideCommandSuggest();
+  }, 120);
+});
+
+document.getElementById("save").onclick = () => {
+  saveStore({ loop: currentLoop() });
+  loopMsg.textContent = "Loop saved in this browser. Start loop to run it.";
+  loopMsg.className = "ok";
+};
+
+if (!window.MCITY) {
+  stateError.hidden = false;
+  stateError.textContent = "city.js did not load. Open index.html from the public folder so city.js and app.js sit next to it.";
+} else {
+  const stored = loadStore();
+  fillOwnerKeys();
+  window.addEventListener("pageshow", fillOwnerKeys);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") fillOwnerKeys();
+  });
+  tokenEl?.addEventListener("change", () => persistOwnerKeys());
+  tokenEl?.addEventListener("paste", () => setTimeout(() => persistOwnerKeys(), 0));
+  tokenEl?.addEventListener("input", () => {
+    if (tokenEl.value.trim()) persistOwnerKeys();
+  });
+  agentIdEl?.addEventListener("change", () => persistOwnerKeys());
+  agentIdEl.value = agentIdEl.value.trim() || storedOwnerKeys().agentId || GROG_ID;
+  const loop = stored.loop || DEFAULT_LOOP;
+  renderSteps(loop.steps || DEFAULT_LOOP.steps);
+  renderInterrupts(
+    Object.prototype.hasOwnProperty.call(loop, "interrupts") ? loop.interrupts : DEFAULT_LOOP.interrupts,
+  );
+  showDirectory(keys().agentId);
+  document.getElementById("wear-all").onclick = () => {
+    saveRemoved([]);
+    if (lastAgent) renderDoll(lastAgent);
+  };
+  loadPaintImages().then(() => {
+    if (lastAgent) renderDoll(lastAgent);
+  });
+  renderCheatSheet();
+  renderDoll(FALLBACK_AGENT);
+  restoreControlView(stored);
+  if (craftQueue?.status === "running" || stored.run?.running) {
+    sending = Boolean(craftQueue?.status === "running");
+    logLoop("Reloaded. Restored the log and queue from this browser.");
+  }
+  refreshState();
+  setInterval(refreshState, 4000);
+  window.addEventListener("pagehide", () => {
+    persistControlState();
+    if (running || craftQueue?.status === "running") return;
+    const current = session || storedLease();
+    if (current) releaseSessionKeepalive(current);
+  });
+  const savedLease = storedLease();
+  const resumeWork = async (live) => {
+    if (live) showConnectMsg("Reconnected the saved lease after reload.", "ok");
+    const wantQueue = craftQueue?.status === "running";
+    const wantLoop = Boolean(stored.run?.running);
+    if (!wantQueue && !wantLoop) {
+      setRunLabel();
+      return;
+    }
+    if (!live) {
+      sending = false;
+      logLoop("Was running before refresh. Connect to continue remaining steps.", "error");
+      setRunLabel();
+      return;
+    }
+    logLoop("Resuming after refresh.", "ok");
+    if (wantQueue) {
+      sending = true;
+      setRunLabel();
+      const fromLoop = Boolean(craftQueue.fromLoop || wantLoop);
+      if (fromLoop) running = true;
+      try {
+        await continueCraftQueue();
+      } catch (error) {
+        lastError = error.message;
+        logLoop(error.message, "error");
+      } finally {
+        sending = false;
+        if (fromLoop) running = false;
+        setRunLabel();
+      }
+      if (fromLoop && !stopping) {
+        stepIndex += 1;
+        persistControlState();
+        runLoop();
+      }
+      return;
+    }
+    if (wantLoop) runLoop();
+  };
+  if (savedLease?.token) {
+    tryResumeLease(savedLease).then(resumeWork);
+  } else {
+    resumeWork(null);
+  }
+  setRunLabel();
+}

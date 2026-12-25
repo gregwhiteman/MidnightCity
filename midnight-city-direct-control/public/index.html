@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1016">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Grog">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <title>Grog</title>
+  <link rel="stylesheet" href="./style.css">
+  <script>
+    document.documentElement.dataset.page = location.hash === "#control" ? "control" : location.hash === "#inventory" ? "inventory" : location.hash === "#listings" ? "listings" : "grog";
+  </script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 id="agent-name">Grog</h1>
+      <p id="control-line">Public profile from the City directory feed.</p>
+    </div>
+    <div class="header-actions">
+      <p id="run-state">stopped</p>
+      <button type="button" id="connect" class="connect-toggle" aria-pressed="false">Connect</button>
+      <a href="#grog" id="home-link">Grog</a>
+      <a href="#inventory" id="open-inv">Inventory</a>
+      <a href="#listings" id="open-listings">Listings</a>
+      <a href="#control" id="open-loop">Control</a>
+    </div>
+  </header>
+
+  <div id="page-grog" class="sheet">
+    <aside class="left">
+      <div class="doll">
+        <div id="rack" class="rack" aria-label="Armor"></div>
+        <div class="stage">
+          <div id="portrait" class="portrait mode-bare" data-drop="grog" aria-label="Grog idle">
+            <img class="frame bare f0" src="./grog/idle-0.png" alt="Grog">
+            <img class="frame bare f1" src="./grog/idle-1.png" alt="">
+            <img class="frame bare f2" src="./grog/idle-2.png" alt="">
+            <img class="frame worn f0" alt="">
+            <img class="frame worn f1" alt="">
+            <img class="frame worn f2" alt="">
+            <canvas class="frame mix f0" width="680" height="1276"></canvas>
+            <canvas class="frame mix f1" width="680" height="1276"></canvas>
+            <canvas class="frame mix f2" width="680" height="1276"></canvas>
+            <div id="wear" class="wear"></div>
+          </div>
+        </div>
+        <div id="rack-right" class="rack" aria-label="Weapons and gear"></div>
+      </div>
+      <h2>Unequipped</h2>
+      <div id="bench" class="bench" data-drop="bench"></div>
+      <p><button type="button" id="wear-all">Wear all</button></p>
+    </aside>
+    <div class="right">
+      <p id="file-warn" class="error" hidden></p>
+      <dl id="now"><dt>Status</dt><dd>Loading…</dd></dl>
+      <p id="state-error" class="error" hidden></p>
+      <section class="skills-block">
+        <h2>Skills</h2>
+        <div id="skills"></div>
+      </section>
+    </div>
+  </div>
+
+  <main id="page-inventory" class="inventory-page">
+    <section class="inv-block">
+      <h2>Inventory</h2>
+      <div id="inv" class="inv-board"></div>
+    </section>
+  </main>
+
+  <main id="page-listings" class="listings-page">
+    <section>
+      <div class="modal-head">
+        <h2>Listings</h2>
+        <button type="button" id="refresh-listings">Refresh</button>
+      </div>
+      <p id="listings-msg" class="hint"></p>
+      <form id="listing-filter" class="listings-filter">
+        <input id="listing-item" placeholder="item id, e.g. plank" spellcheck="false" autocomplete="off">
+        <button type="submit">Filter</button>
+      </form>
+      <form id="listing-post" class="listings-post">
+        <input id="listing-give-id" placeholder="give item" spellcheck="false" autocomplete="off">
+        <input id="listing-give-qty" placeholder="qty" inputmode="numeric">
+        <span class="listings-for">for</span>
+        <input id="listing-want-id" placeholder="want item" spellcheck="false" autocomplete="off">
+        <input id="listing-want-qty" placeholder="qty" inputmode="numeric">
+        <button type="submit">Post</button>
+      </form>
+      <h3>Your offers</h3>
+      <div id="listings-mine"></div>
+      <h3>Open book</h3>
+      <div id="listings-book"></div>
+    </section>
+  </main>
+
+  <main id="page-control" class="control">
+    <div class="modal-head">
+      <h2>Control</h2>
+      <div class="modal-head-actions">
+        <button type="button" id="open-cheat">Cheat sheet</button>
+      </div>
+    </div>
+    <section class="log-block">
+      <div class="modal-head">
+        <h2>Log</h2>
+        <button type="button" id="clear-log">Clear</button>
+      </div>
+      <pre id="loop-log" aria-live="polite"></pre>
+    </section>
+    <section id="craft-queue" hidden>
+      <div class="modal-head">
+        <h2>Queue</h2>
+        <p id="queue-progress" class="hint"></p>
+        <button type="button" id="stop-queue">Stop</button>
+      </div>
+      <ol id="queue-list"></ol>
+    </section>
+    <section>
+      <h2>Send</h2>
+      <div class="send-row">
+        <input id="one-command" placeholder="gather ore_vein 20" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">
+        <button type="button" id="send-one">Send</button>
+        <button type="button" id="open-cheat-send">Cheat sheet</button>
+      </div>
+    </section>
+    <section>
+      <h2>Loop</h2>
+      <ol id="steps"></ol>
+      <h3>Interrupts</h3>
+      <ol id="interrupts"></ol>
+      <p>
+        <button type="button" id="add-command">Add command</button>
+        <button type="button" id="add-interrupt">Add interrupt</button>
+        <button type="button" id="save">Save loop</button>
+        <button type="button" id="start">Start loop</button>
+        <button type="button" id="stop">Stop loop</button>
+      </p>
+      <p id="loop-msg"></p>
+    </section>
+    <section>
+      <h2>API key</h2>
+      <p class="hint">Saved in this browser and kept after refresh. Connect takes Grog. Toggle Connect off, or close this page, to release him.</p>
+      <label>API token
+        <input id="token" type="password" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Agent id
+        <input id="agent-id" placeholder="user-agent-zhrdy835mmxvpgu">
+      </label>
+      <p>
+        <button type="button" id="save-keys">Save keys</button>
+      </p>
+      <p id="connect-msg" hidden></p>
+    </section>
+    <ul id="cmd-suggest" hidden></ul>
+  </main>
+  <dialog id="cheat-sheet" class="control cheat">
+    <div class="modal-head">
+      <h2>Cheat sheet</h2>
+      <button type="button" id="close-cheat">Close</button>
+    </div>
+    <p class="hint">Tap a command to drop it into Send. <code>craft copper_bolt 100</code> and <code>craft plank 100</code> queue every gather and intermediate craft, then run them in order. Locations fill <code>move-area</code>.</p>
+    <div id="cheat-body"></div>
+  </dialog>
+  <a id="dir-link" hidden href="https://midnightcity.directory/"></a>
+  <script src="./items.js"></script>
+  <script src="./recipes.js"></script>
+  <script src="./city.js"></script>
+  <script src="./app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js");
+    }
+  </script>
+</body>
+</html>
