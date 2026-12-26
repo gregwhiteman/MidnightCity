@@ -1895,19 +1895,36 @@ async function resolveAreaId(raw) {
   return slug;
 }
 
-async function recentFailureReason(beforeIds) {
+async function recentActionOutcome(beforeIds, action) {
   if (!session || !skillGet) return null;
   try {
     const data = await skillGet(session, "recent-events?limit=30");
     const events = Array.isArray(data?.recentEvents) ? data.recentEvents : [];
     for (const event of events) {
       if (beforeIds.has(event.eventId) || beforeIds.has(event.payload?.outcomeEventId)) continue;
-      if (event.payload?.kind === "action_failed") {
-        return event.payload.reason || event.payload.message || "action_failed";
+      const payload = event.payload;
+      if (!payload) continue;
+      if (payload.kind === "action_failed") {
+        if (payload.actionKind && action?.kind && payload.actionKind !== action.kind) continue;
+        return { ok: false, message: payload.reason || payload.message || "action_failed" };
+      }
+      if (action?.kind === "trade" && payload.kind === "merchant_trade_completed") {
+        if (action.merchantName && payload.merchantName && payload.merchantName !== action.merchantName) {
+          continue;
+        }
+        const sold =
+          payload.soldQuantity != null
+            ? `${payload.soldQuantity} ${payload.soldItemId || action.itemId || "items"}`
+            : action.itemId || "items";
+        const got =
+          payload.receivedQuantity != null
+            ? `${payload.receivedQuantity} ${payload.receivedItemId || "crystal"}`
+            : "crystal";
+        return { ok: true, message: `Trade completed: sold ${sold} for ${got}.` };
       }
     }
   } catch {
-    /* public agent poll still covers movement */
+    /* public agent poll still covers bag and movement */
   }
   return null;
 }
@@ -1937,6 +1954,9 @@ function stillIdleMessage(action, agent) {
   if (action?.kind === "move_to") {
     return `Grog is still idle at ${whereText(agent)}. Use an area ID such as move-area central-plaza.`;
   }
+  if (action?.kind === "trade") {
+    return `Grog is still idle at ${whereText(agent)}. Trade may have finished without a busy phase. Check the bag for ${action.itemId || "the item"} and crystal.`;
+  }
   return `Grog is still idle at ${whereText(agent)}. The City accepted ${action?.kind || "the command"} but did not start it.`;
 }
 
@@ -1950,7 +1970,7 @@ function busyLabel(agent) {
 }
 
 function needsBagChange(action) {
-  return action?.kind === "gather" || action?.kind === "craft";
+  return action?.kind === "gather" || action?.kind === "craft" || action?.kind === "trade";
 }
 
 const GATHER_ALTS = {
@@ -1987,13 +2007,14 @@ function nextGatherSource(itemId, usedId) {
 
 async function waitForWorldChange(agentId, before, action) {
   const started = Date.now();
-  const idleLimitMs = 20000;
+  const idleLimitMs = needsBagChange(action) ? 45000 : 20000;
   const busyLimitMs = 10 * 60 * 1000;
   let sawBusy = false;
   let lastBusyLog = 0;
   let idleSince = 0;
   const beforePos = before?.position || {};
   const beforeInv = inventorySnap(before);
+  const beforeIds = before._eventIds || new Set();
   for (;;) {
     if (stopping) {
       logLoop("Stopped waiting.");
@@ -2006,6 +2027,14 @@ async function waitForWorldChange(agentId, before, action) {
     if (!inInterrupt && dueInterrupts(agent).length) {
       logLoop(`Interrupt ready: ${dueInterrupts(agent).map(describeInterrupt).join("; ")}.`);
       return { agent, ok: false, interrupt: true };
+    }
+    if (action?.kind === "trade") {
+      const outcome = await recentActionOutcome(beforeIds, action);
+      if (outcome) {
+        logLoop(outcome.message, outcome.ok ? "ok" : "error");
+        renderNow(agent);
+        return { agent, ok: outcome.ok };
+      }
     }
     const pos = agent.position || {};
     const moved =
@@ -2068,10 +2097,12 @@ async function waitForWorldChange(agentId, before, action) {
   const agent = await readAgent(agentId);
   lastAgent = agent;
   renderNow(agent);
-  const reason = await recentFailureReason(before._eventIds || new Set());
-  if (reason) {
-    logLoop(`City rejected it: ${reason}`, "error");
-  } else if (!isBusy(agent) && !sawBusy) {
+  const outcome = await recentActionOutcome(before._eventIds || new Set(), action);
+  if (outcome) {
+    logLoop(outcome.message, outcome.ok ? "ok" : "error");
+    return { agent, ok: outcome.ok };
+  }
+  if (!isBusy(agent) && !sawBusy) {
     logLoop(stillIdleMessage(action, agent), "error");
   } else {
     logLoop(`Still ${busyLabel(agent)} at ${whereText(agent)}.`, "error");
