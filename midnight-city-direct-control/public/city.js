@@ -233,8 +233,9 @@
     return request(`/api/static-world/${encodeURIComponent(version)}`);
   }
 
-  function readProgression(agentId, token) {
-    return request(`/api/skill/agents/${encodeURIComponent(agentId)}/progression`, token ? { token } : {});
+  function readProgression(agentId, token, query) {
+    const q = query ? `?${String(query).replace(/^\?/, "")}` : "";
+    return request(`/api/skill/agents/${encodeURIComponent(agentId)}/progression${q}`, token ? { token } : {});
   }
 
   function isBusy(agent) {

@@ -1658,7 +1658,13 @@ function merchantButton(merchant) {
 }
 
 function liveEnemiesCheatHtml() {
-  const live = liveWorld.liveEnemies || [];
+  const here = lastAgent?.position?.spaceId;
+  const live = (liveWorld.liveEnemies || []).filter((enemy) => {
+    const reach = huntReach(enemy, "melee");
+    if (reach === "attack" || reach === "move") return true;
+    if (reach === "area" && here && (here === enemy.spaceId || here === enemy.areaId)) return true;
+    return false;
+  });
   if (!live.length) {
     return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${
       cheatWorldLoading ? "Checking live spawns…" : "No enemy is up for Grog right now. Move into a hunting area, then open Cheats again."
@@ -1831,7 +1837,7 @@ async function refreshCheatWorld() {
     const [world, merchantsData, progression, areasData] = await Promise.all([
       loadStaticWorld().catch(() => staticWorldCache),
       listMerchants ? listMerchants().catch(() => null) : null,
-      readProgression && agentId ? readProgression(agentId, token).catch(() => null) : null,
+      readProgression && agentId ? readProgression(agentId, token, "includeBlocked=true").catch(() => null) : null,
       session && skillGet ? skillGet(session, "areas").catch(() => null) : null,
     ]);
     const catalog = world?.enemies || staticWorldCache?.enemies || [];
@@ -2620,7 +2626,7 @@ async function ensureLiveEnemies(opts = {}) {
   if (!readProgression || !agentId) return liveWorld.liveEnemies;
   try {
     const token = session?.token || keys().token || "";
-    const progression = await readProgression(agentId, token);
+    const progression = await readProgression(agentId, token, "includeBlocked=true");
     const rows = Array.isArray(progression?.capabilities?.enemies) ? progression.capabilities.enemies : [];
     liveWorld.liveEnemies = rows.map((row) => normalizeEnemy(row, null)).filter((enemy) => enemy.id);
     liveWorld.liveAt = Date.now();
@@ -2658,18 +2664,27 @@ function huntReach(enemy, style) {
   const reason = style === "ranged" ? enemy.rangedFailureReason : enemy.meleeFailureReason;
   if (reason == null) return "attack";
   const text = String(reason);
-  if (enemy.approachPosition && /move within|too far|out of range/i.test(text)) return "move";
+  if (/enemy is not available|respawn/i.test(text)) return "dead";
+  if (/below required level|bounty hunting level/i.test(text)) return "blocked";
+  if (/move within the .+ area/i.test(text)) return "area";
+  if (/move within|too far|out of range/i.test(text)) return "move";
   return "blocked";
 }
 
 function pickClosestHunt(live, raw, agent, skip, style) {
-  const rows = (live || []).filter((enemy) => enemy.id && !skip?.has(enemy.id) && enemyMatchesHunt(enemy, raw));
+  const ids = (live || []).map((enemy) => enemy.id);
+  const rank = { attack: 0, move: 1, area: 2 };
+  const rows = (live || []).filter((enemy) => {
+    if (!enemy.id || skip?.has(enemy.id)) return false;
+    if (isSpeciesTemplate(enemy.id, ids)) return false;
+    if (!enemyMatchesHunt(enemy, raw)) return false;
+    const reach = huntReach(enemy, style);
+    return reach === "attack" || reach === "move" || reach === "area";
+  });
   rows.sort((a, b) => {
     const dist = enemyDist(a, agent) - enemyDist(b, agent);
     if (dist) return dist;
-    const reachA = huntReach(a, style) === "attack" ? 0 : 1;
-    const reachB = huntReach(b, style) === "attack" ? 0 : 1;
-    return reachA - reachB;
+    return (rank[huntReach(a, style)] ?? 9) - (rank[huntReach(b, style)] ?? 9);
   });
   return rows[0] || null;
 }
@@ -2772,7 +2787,30 @@ async function executeAction(action, label, command, opts = {}) {
       }
       payload.enemyId = target.id;
       const reach = huntReach(target, payload.style);
-      if (reach === "move") {
+      if (reach === "area" && target.areaId) {
+        const here = snapshot.position?.spaceId;
+        if (here === target.areaId || here === target.spaceId) {
+          /* already in the hunting space; fall through to tile walk */
+        } else {
+          logLoop(`Traveling to ${target.areaId} for ${target.id}.`);
+          const before = snapshot;
+          before._eventIds = await eventIdsNow();
+          const move = {
+            kind: "move_to",
+            destination: { areaId: await resolveAreaId(target.areaId) },
+          };
+          logLoop(`From ${whereText(before)}. Payload ${JSON.stringify(move)}`);
+          await postAction(session, move);
+          const watchedMove = await waitForWorldChange(agentId, before, move);
+          if (!watchedMove?.ok) {
+            skipHunt.add(target.id);
+            logLoop(`Could not reach ${target.areaId}. Trying another ${huntQuery}.`, "error");
+          }
+          i -= 1;
+          continue;
+        }
+      }
+      if (reach === "move" || reach === "area") {
         const dest = target.approachPosition || { spaceId: target.spaceId, x: target.x, y: target.y };
         if (sameTile(snapshot, dest)) {
           skipHunt.add(target.id);
@@ -2788,7 +2826,7 @@ async function executeAction(action, label, command, opts = {}) {
         i -= 1;
         continue;
       }
-      if (reach === "blocked") {
+      if (reach === "blocked" || reach === "dead") {
         skipHunt.add(target.id);
         logLoop(`${target.id} cannot be hit (${payload.style}). Trying another ${huntQuery}.`, "error");
         i -= 1;
@@ -2811,7 +2849,8 @@ async function executeAction(action, label, command, opts = {}) {
       pullRetries = 0;
       got += 1;
       if (payload.kind === "attack" && watched.defeated) {
-        logLoop(`Down ${payload.enemyId}. ${Math.max(0, pulls - got)} hit${pulls - got === 1 ? "" : "s"} left.`, "ok");
+        skipHunt.add(payload.enemyId);
+        logLoop(`Down ${payload.enemyId}. ${Math.max(0, pulls - got)} hit${pulls - got === 1 ? "" : "s"} left. Walking to the next ${huntQuery}.`, "ok");
       }
       continue;
     }
