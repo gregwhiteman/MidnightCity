@@ -331,8 +331,12 @@ function interruptMatches(agent, row) {
   return n > row.value;
 }
 
+function commandInFlight() {
+  return running || sending;
+}
+
 function dueInterrupts(agent) {
-  if (!running) return [];
+  if (!commandInFlight()) return [];
   const now = Date.now();
   const due = [];
   for (const row of readInterrupts()) {
@@ -379,39 +383,126 @@ function healItemId(agent) {
   return null;
 }
 
+const SALVE_ITEM_ID = "aegis_reagent_salve";
+const SALVE_BUY_COUNT = 50;
+
+function pickSalveMerchant(merchants, agent) {
+  const spaceId = agent?.position?.spaceId;
+  const rows = (merchants || []).filter((merchant) => {
+    const offer = merchant.offer || {};
+    return (
+      offer.paysItemId === SALVE_ITEM_ID &&
+      offer.acceptsItemId === "crystal" &&
+      Number(offer.acceptsQuantity) > 0 &&
+      Number(offer.paysQuantity) > 0
+    );
+  });
+  rows.sort((a, b) => {
+    const rank = (merchant) => {
+      if (merchant.position?.spaceId === spaceId) return 0;
+      if (String(merchant.name || "").startsWith("Central ")) return 1;
+      return 2;
+    };
+    const byPlace = rank(a) - rank(b);
+    if (byPlace) return byPlace;
+    const unitA = Number(a.offer.acceptsQuantity) / Number(a.offer.paysQuantity);
+    const unitB = Number(b.offer.acceptsQuantity) / Number(b.offer.paysQuantity);
+    return unitA - unitB;
+  });
+  return rows[0] || null;
+}
+
+async function buySalves(agentId, agent, count = SALVE_BUY_COUNT) {
+  let merchants = liveWorld.merchants;
+  if ((!merchants || !merchants.length) && listMerchants) {
+    const data = await listMerchants();
+    merchants = data?.merchants || data || [];
+    liveWorld.merchants = merchants;
+  }
+  const vendor = pickSalveMerchant(merchants, agent);
+  if (!vendor) throw new Error("No merchant sells aegis reagent salve.");
+  const cost = Number(vendor.offer.acceptsQuantity);
+  const pays = Number(vendor.offer.paysQuantity);
+  const crystal = Number(agent?.inventory?.crystal || 0);
+  const batches = Math.min(Math.ceil(count / pays), Math.floor(crystal / cost));
+  if (batches < 1) {
+    throw new Error(`Need ${cost} crystal for one salve. Bag has ${crystal}.`);
+  }
+  const quantity = batches * cost;
+  const got = batches * pays;
+  const name = vendor.trade?.merchantName || vendor.name;
+  logLoop(`No salve. Buying ${got} ${SALVE_ITEM_ID} from ${name} for ${quantity} crystal.`);
+  const payload = { kind: "trade", merchantName: name, itemId: "crystal", quantity };
+  const before = agent;
+  before._eventIds = await eventIdsNow();
+  logLoop(`From ${whereText(before)}. Payload ${JSON.stringify(payload)}`);
+  await postAction(session, payload);
+  logLoop("City accepted trade. Watching Grog…");
+  const watched = await waitForWorldChange(agentId, before, payload);
+  if (!watched?.ok) throw new Error("Salve buy did not finish.");
+  return watched.agent || lastAgent;
+}
+
+async function prepareHeal(agentId, agent) {
+  let live = agent;
+  if (!healItemId(live)) {
+    const here = live?.position
+      ? { spaceId: live.position.spaceId, x: live.position.x, y: live.position.y }
+      : null;
+    live = await buySalves(agentId, live, SALVE_BUY_COUNT);
+    lastAgent = live;
+    if (here && !sameTile(live, here)) {
+      logLoop(`Returning to ${here.spaceId} (${here.x}, ${here.y}) to keep fighting.`);
+      await walkTo(agentId, here);
+      live = lastAgent || (await readAgent(agentId));
+      lastAgent = live;
+    }
+  }
+  const itemId = healItemId(live);
+  if (!itemId) throw new Error("No medicine in the bag after buying salves.");
+  return { kind: "use_item", itemId };
+}
+
 async function honorInterrupts(agentId) {
-  if (inInterrupt || stopping || !running) return false;
-  const agent = lastAgent || (await readAgent(agentId));
-  lastAgent = agent;
-  const due = dueInterrupts(agent);
-  if (!due.length) return false;
+  if (inInterrupt || stopping || !commandInFlight()) return false;
   inInterrupt = true;
+  let ran = false;
   try {
-    for (const row of due) {
-      if (stopping) return true;
-      const live = lastAgent || agent;
-      logLoop(`Interrupt: ${describeInterrupt(row)} (now ${statValue(live, row.stat) ?? "—"})`, "ok");
-      markInterruptFired(row);
-      try {
-        const action = actionForCommand(row.command);
-        if (action.kind === "_status") {
-          await logStatus();
-          continue;
-        }
-        const outcome = await executeAction(action, "Interrupt", row.command, { interrupt: true });
-        if (!outcome?.ok) {
-          logLoop(`Interrupt command failed: ${row.command}`, "error");
+    for (;;) {
+      if (stopping) return ran;
+      const agent = lastAgent || (await readAgent(agentId));
+      lastAgent = agent;
+      const due = dueInterrupts(agent);
+      if (!due.length) return ran;
+      for (const row of due) {
+        if (stopping) return ran;
+        const live = lastAgent || agent;
+        logLoop(`Interrupt: ${describeInterrupt(row)} (now ${statValue(live, row.stat) ?? "—"})`, "ok");
+        markInterruptFired(row);
+        ran = true;
+        try {
+          const action = actionForCommand(row.command);
+          if (action.kind === "_status") {
+            await logStatus();
+            continue;
+          }
+          const outcome = await executeAction(action, "Interrupt", row.command, { interrupt: true });
+          lastAgent = lastAgent || (await readAgent(agentId));
+          if (!outcome?.ok) {
+            logLoop(`Interrupt command failed: ${row.command}`, "error");
+            cooldownInterrupt(row, 20000);
+            continue;
+          }
+          if (interruptMatches(lastAgent, row)) interruptArmed.delete(interruptId(row));
+        } catch (error) {
+          logLoop(`Interrupt failed: ${error.message}`, "error");
           cooldownInterrupt(row, 20000);
         }
-      } catch (error) {
-        logLoop(`Interrupt failed: ${error.message}`, "error");
-        cooldownInterrupt(row, 20000);
       }
     }
   } finally {
     inInterrupt = false;
   }
-  return true;
 }
 
 function addStep(step) {
@@ -1247,11 +1338,7 @@ function actionForCommand(line) {
   if (cmd === "status" || cmd === "look" || cmd === "context") return { kind: "_status" };
   if (cmd === "eat") return { kind: "eat" };
   if (cmd === "eat-well") return { kind: "eat_well" };
-  if (cmd === "heal") {
-    const itemId = healItemId(lastAgent);
-    if (!itemId) throw new Error("No medicine in the bag");
-    return { kind: "use_item", itemId };
-  }
+  if (cmd === "heal") return { kind: "heal" };
   if (cmd === "work" || cmd === "perform-job") return { kind: "perform_job" };
   if (cmd === "stop-work" || cmd === "stop-job") return { kind: "stop_job" };
   if (cmd === "exit-building") return { kind: "exit_building" };
@@ -1424,7 +1511,7 @@ const COMMAND_SHEET = [
       { word: "status", fill: "status", args: "read Grog into the log" },
       { word: "eat", args: "" },
       { word: "eat-well", args: "" },
-      { word: "heal", args: "uses a salve or other medicine in the bag" },
+      { word: "heal", args: "uses a salve; buys 50 if the bag has none, then returns" },
       { word: "sleep", args: "<areaId> [durationMs]" },
       { word: "work", args: "" },
       { word: "stop-work", args: "" },
@@ -2068,7 +2155,7 @@ function commandCatalog() {
     }
   }
   add("eat-well", "interrupt / meal");
-  add("heal", "use a medicine in the bag");
+  add("heal", "use a salve; buys 50 if none, then returns");
   add("craft plank 100", "alias for saw_planks · queues logs");
   add("craft copper_bolt 100", "queues ore, herb, ceramic, bars, reagent");
   add("craft metal_bar 20", "alias for smelt_metal_bar");
@@ -2477,7 +2564,17 @@ function busyLabel(agent) {
 }
 
 function needsBagChange(action) {
-  return action?.kind === "gather" || action?.kind === "craft" || action?.kind === "trade";
+  return (
+    action?.kind === "gather" ||
+    action?.kind === "craft" ||
+    action?.kind === "trade" ||
+    action?.kind === "use_item"
+  );
+}
+
+function healthSnap(agent) {
+  const vitals = agent?.vitals || {};
+  return `${vitals.health ?? ""}/${vitals.maxHealth ?? ""}`;
 }
 
 const GATHER_ALTS = {
@@ -2531,17 +2628,22 @@ async function waitForWorldChange(agentId, before, action) {
     const elapsed = now - started;
     const agent = await readAgent(agentId);
     lastAgent = agent;
-    if (!inInterrupt && dueInterrupts(agent).length) {
-      logLoop(`Interrupt ready: ${dueInterrupts(agent).map(describeInterrupt).join("; ")}.`);
-      return { agent, ok: false, interrupt: true };
-    }
     if (action?.kind === "trade" || action?.kind === "attack") {
       const outcome = await recentActionOutcome(beforeIds, action);
       if (outcome) {
         logLoop(outcome.message, outcome.ok ? "ok" : "error");
         renderNow(agent);
-        return { agent, ok: outcome.ok, defeated: outcome.defeated };
+        return {
+          agent,
+          ok: outcome.ok,
+          defeated: outcome.defeated,
+          interrupt: !inInterrupt && dueInterrupts(agent).length > 0,
+        };
       }
+    }
+    if (!inInterrupt && dueInterrupts(agent).length) {
+      logLoop(`Interrupt ready: ${dueInterrupts(agent).map(describeInterrupt).join("; ")}.`);
+      return { agent, ok: false, interrupt: true };
     }
     const pos = agent.position || {};
     const moved =
@@ -2562,6 +2664,11 @@ async function waitForWorldChange(agentId, before, action) {
       }
       await sleep(1000);
       continue;
+    }
+    if (action?.kind === "use_item" && healthSnap(agent) !== healthSnap(before)) {
+      logLoop(`Health ${agent.vitals?.health ?? "—"}/${agent.vitals?.maxHealth ?? "—"}.`, "ok");
+      renderNow(agent);
+      return { agent, ok: true };
     }
     if (bagChanged) {
       logLoop(`Bag changed at ${whereText(agent)}.`, "ok");
@@ -2800,6 +2907,10 @@ async function executeAction(action, label, command, opts = {}) {
   if (!ready) return { result: null, ok: false };
   lastAgent = ready;
   setRunLabel();
+  if (next.kind === "heal") {
+    next = await prepareHeal(agentId, ready);
+    ready = lastAgent || ready;
+  }
   const huntQuery = next.kind === "attack" ? next.enemyId : "";
   const pulls = next.kind === "gather" ? next.pulls || 1 : next.kind === "attack" ? next.hits || 1 : 1;
   const payload = { ...next };
@@ -2913,6 +3024,7 @@ async function executeAction(action, label, command, opts = {}) {
         skipHunt.add(payload.enemyId);
         logLoop(`Down ${payload.enemyId}. ${Math.max(0, pulls - got)} hit${pulls - got === 1 ? "" : "s"} left. Walking to the next ${huntQuery}.`, "ok");
       }
+      if (watched.interrupt && !opts.interrupt) await honorInterrupts(agentId);
       continue;
     }
     if (stopping) return { result, ok: false, got, pulls };
