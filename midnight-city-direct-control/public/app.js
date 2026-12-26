@@ -2154,7 +2154,7 @@ async function executeAction(action, label, command, opts = {}) {
   const pulls = next.kind === "gather" ? next.pulls || 1 : 1;
   const payload = { ...next };
   delete payload.pulls;
-  delete payload.itemId;
+  if (payload.kind === "gather") delete payload.itemId;
   if (
     payload.kind === "move_to" &&
     payload.destination?.areaId &&
