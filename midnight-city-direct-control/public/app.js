@@ -1280,10 +1280,12 @@ function actionForCommand(line) {
     return { kind: "use_item", itemId: args[0] };
   }
   if (cmd === "attack") {
-    if (args.length !== 2 || (args[1] !== "melee" && args[1] !== "ranged")) {
-      throw new Error("attack <enemyId> <melee|ranged>");
+    if (args.length < 2 || args.length > 3 || (args[1] !== "melee" && args[1] !== "ranged")) {
+      throw new Error("attack <enemyId> <melee|ranged> [hits]");
     }
-    return { kind: "attack", enemyId: args[0], style: args[1] };
+    const action = { kind: "attack", enemyId: args[0], style: args[1] };
+    if (args[2]) action.hits = positiveInt(args[2], "hits", 100);
+    return action;
   }
   if (cmd === "sleep") {
     if (args.length < 1 || args.length > 2) throw new Error("sleep <areaId> [durationMs]");
@@ -1437,9 +1439,9 @@ const COMMAND_SHEET = [
   },
   {
     group: "Fight",
-    note: "Live enemies are listed below with level and tile. Tap one to fill attack.",
+    note: "Use a live spawn id, not the species name. A number after melee or ranged is how many hits to send.",
     items: [
-      { word: "attack", args: "<enemyId> <melee|ranged>" },
+      { word: "attack", args: "<enemyId> <melee|ranged> [hits]" },
     ],
   },
   {
@@ -1555,8 +1557,10 @@ const LOCATION_IDS = [
 const liveWorld = {
   areas: [],
   enemies: [],
+  liveEnemies: [],
   merchants: [],
   sources: [],
+  liveAt: 0,
 };
 let staticWorldCache = null;
 let cheatWorldLoading = false;
@@ -1584,10 +1588,24 @@ function enemyWhere(enemy) {
   return tile || area || "unknown";
 }
 
-function attackFill(enemy) {
-  const style =
-    enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
-  return `attack ${enemy.id} ${style}`;
+function attackStyle(enemy) {
+  return enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
+}
+
+function attackFill(enemy, hits = 20) {
+  return `attack ${enemy.id} ${attackStyle(enemy)} ${hits}`;
+}
+
+function isSpeciesTemplate(id, ids) {
+  const prefix = `${id}_`;
+  return (ids || []).some((other) => other.startsWith(prefix));
+}
+
+function enemyDist(enemy, agent) {
+  const pos = agent?.position || {};
+  if (enemy.spaceId && pos.spaceId && enemy.spaceId !== pos.spaceId) return 1e9;
+  if (enemy.x == null || enemy.y == null || pos.x == null || pos.y == null) return 1e8;
+  return Math.abs(enemy.x - pos.x) + Math.abs(enemy.y - pos.y);
 }
 
 function enemyHint(enemy) {
@@ -1633,27 +1651,44 @@ function merchantButton(merchant) {
   )}</strong><span>${esc(tradeHint(merchant))}</span></button>`;
 }
 
+function liveEnemiesCheatHtml() {
+  const live = liveWorld.liveEnemies || [];
+  if (!live.length) {
+    return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${
+      cheatWorldLoading ? "Checking live spawns…" : "No enemy is up for Grog right now. Move into a hunting area, then open Cheats again."
+    }</p></div>`;
+  }
+  const rows = live.slice().sort((a, b) => enemyDist(a, lastAgent) - enemyDist(b, lastAgent) || a.requiredLevel - b.requiredLevel);
+  return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${live.length} live spawn${live.length === 1 ? "" : "s"}. Tap to fill attack with 20 hits. Change the number before Send.</p><div class="cheat-list">${rows
+    .map(enemyButton)
+    .join("")}</div></div>`;
+}
+
 function enemiesCheatHtml() {
   const enemies = liveWorld.enemies;
-  if (!enemies.length) {
+  const live = liveWorld.liveEnemies || [];
+  if (!enemies.length && !live.length) {
     return `<div class="cheat-group" id="cheat-enemies"><h3>Enemies</h3><p class="hint">${
       cheatWorldLoading ? "Loading enemy list…" : "No enemies loaded yet. Close and open Cheats to retry."
     }</p></div>`;
   }
+  const catalogIds = enemies.map((enemy) => enemy.id);
   const byArea = new Map();
   for (const enemy of enemies) {
+    if (isSpeciesTemplate(enemy.id, catalogIds)) continue;
     const key = enemy.areaId || "unknown";
     if (!byArea.has(key)) byArea.set(key, []);
     byArea.get(key).push(enemy);
   }
   const areas = [...byArea.keys()].sort((a, b) => prettyArea(a).localeCompare(prettyArea(b)));
+  const shown = [...byArea.values()].reduce((n, rows) => n + rows.length, 0);
   const blocks = areas.map((areaId) => {
     const rows = byArea.get(areaId).slice().sort((a, b) => a.requiredLevel - b.requiredLevel || (a.name || a.id).localeCompare(b.name || b.id));
     return `<h4 class="cheat-sub">${esc(prettyArea(areaId))} · ${rows.length}</h4><div class="cheat-list">${rows
       .map(enemyButton)
       .join("")}</div>`;
   });
-  return `<div class="cheat-group" id="cheat-enemies"><h3>Enemies</h3><p class="hint">${enemies.length} enemies. Tap to fill attack with melee, or type attack in Send to pick ranged.</p>${blocks.join("")}</div>`;
+  return `${liveEnemiesCheatHtml()}<div class="cheat-group" id="cheat-enemies"><h3>Enemy map</h3><p class="hint">${shown} spawn tiles. Attack needs the live id from Fight now. A number after melee or ranged is hit count.</p>${blocks.join("")}</div>`;
 }
 
 function merchantsCheatHtml() {
@@ -1785,6 +1820,8 @@ async function refreshCheatWorld() {
     ]);
     const catalog = world?.enemies || staticWorldCache?.enemies || [];
     const liveEnemies = Array.isArray(progression?.capabilities?.enemies) ? progression.capabilities.enemies : [];
+    liveWorld.liveEnemies = liveEnemies.map((row) => normalizeEnemy(row, null)).filter((enemy) => enemy.id);
+    liveWorld.liveAt = Date.now();
     liveWorld.enemies = mergeEnemies(catalog, liveEnemies);
     const merchants = merchantsData?.merchants || merchantsData;
     liveWorld.merchants = Array.isArray(merchants) ? merchants.filter((row) => row?.name || row?.trade?.merchantName) : [];
@@ -2034,17 +2071,21 @@ function filterCommandSuggestions(query) {
 
   if (verb === "attack") {
     const tokens = restTokens(rest);
-    const last = tokens.at(-1) || "";
-    const style = last === "melee" || last === "ranged" ? last : null;
-    const nameRest = style ? tokens.slice(0, -1).join(" ") : rest;
-    for (const enemy of liveWorld.enemies) {
+    const hitsTok = /^\d+$/.test(tokens.at(-1) || "") ? tokens.pop() : "";
+    const style = tokens.at(-1) === "melee" || tokens.at(-1) === "ranged" ? tokens.pop() : null;
+    const nameRest = tokens.join(" ");
+    const catalogIds = liveWorld.enemies.map((enemy) => enemy.id);
+    const pool = (liveWorld.liveEnemies.length ? liveWorld.liveEnemies : liveWorld.enemies.filter((enemy) => !isSpeciesTemplate(enemy.id, catalogIds)))
+      .slice()
+      .sort((a, b) => enemyDist(a, lastAgent) - enemyDist(b, lastAgent) || a.requiredLevel - b.requiredLevel);
+    for (const enemy of pool) {
       if (!blobMatches(`${enemy.id} ${enemy.name} ${enemy.areaId} ${enemy.spaceId || ""} ${enemy.requiredLevel}`, nameRest)) {
         continue;
       }
-      const preferred =
-        enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
+      const preferred = attackStyle(enemy);
       const styles = style ? [style] : [preferred, preferred === "melee" ? "ranged" : "melee"];
-      for (const next of styles) add(`attack ${enemy.id} ${next}`, enemyHint(enemy));
+      const hits = hitsTok || "20";
+      for (const next of styles) add(`attack ${enemy.id} ${next} ${hits}`, enemyHint(enemy));
     }
   }
 
@@ -2283,6 +2324,25 @@ async function recentActionOutcome(beforeIds, action) {
             : "crystal";
         return { ok: true, message: `Trade completed: sold ${sold} for ${got}.` };
       }
+      if (action?.kind === "attack") {
+        if (action.enemyId && payload.enemyId && payload.enemyId !== action.enemyId) continue;
+        if (payload.kind === "enemy_defeated") {
+          return {
+            ok: true,
+            defeated: true,
+            message: `Defeated ${payload.enemyId || action.enemyId}.`,
+          };
+        }
+        if (payload.kind === "enemy_damaged") {
+          const dmg = payload.damage != null ? `${payload.damage} dmg` : "hit";
+          const hp = payload.healthRemaining != null ? `${payload.healthRemaining} hp left` : "";
+          return {
+            ok: true,
+            defeated: false,
+            message: `Hit ${payload.enemyId || action.enemyId}: ${[dmg, hp].filter(Boolean).join(", ")}.`,
+          };
+        }
+      }
     }
   } catch {
     /* public agent poll still covers bag and movement */
@@ -2317,6 +2377,15 @@ function stillIdleMessage(action, agent) {
   }
   if (action?.kind === "trade") {
     return `Grog is still idle at ${whereText(agent)}. Trade may have finished without a busy phase. Check the bag for ${action.itemId || "the item"} and crystal.`;
+  }
+  if (action?.kind === "attack") {
+    const live = (liveWorld.liveEnemies || [])
+      .slice()
+      .sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent))
+      .slice(0, 3)
+      .map((enemy) => `${enemy.id} ${attackStyle(enemy)} at ${enemyWhere(enemy)}`)
+      .join("; ");
+    return `Grog is still idle at ${whereText(agent)}. Attack needs a live spawn id${live ? `, for example ${live}` : ""}. A number after melee or ranged is hit count.`;
   }
   return `Grog is still idle at ${whereText(agent)}. The City accepted ${action?.kind || "the command"} but did not start it.`;
 }
@@ -2389,12 +2458,12 @@ async function waitForWorldChange(agentId, before, action) {
       logLoop(`Interrupt ready: ${dueInterrupts(agent).map(describeInterrupt).join("; ")}.`);
       return { agent, ok: false, interrupt: true };
     }
-    if (action?.kind === "trade") {
+    if (action?.kind === "trade" || action?.kind === "attack") {
       const outcome = await recentActionOutcome(beforeIds, action);
       if (outcome) {
         logLoop(outcome.message, outcome.ok ? "ok" : "error");
         renderNow(agent);
-        return { agent, ok: outcome.ok };
+        return { agent, ok: outcome.ok, defeated: outcome.defeated };
       }
     }
     const pos = agent.position || {};
@@ -2461,7 +2530,7 @@ async function waitForWorldChange(agentId, before, action) {
   const outcome = await recentActionOutcome(before._eventIds || new Set(), action);
   if (outcome) {
     logLoop(outcome.message, outcome.ok ? "ok" : "error");
-    return { agent, ok: outcome.ok };
+    return { agent, ok: outcome.ok, defeated: outcome.defeated };
   }
   if (!isBusy(agent) && !sawBusy) {
     logLoop(stillIdleMessage(action, agent), "error");
@@ -2524,6 +2593,56 @@ function requestStop() {
   persistControlState();
 }
 
+async function ensureLiveEnemies() {
+  if (Date.now() - (liveWorld.liveAt || 0) < 5000 && liveWorld.liveEnemies.length) return liveWorld.liveEnemies;
+  const agentId = keys().agentId;
+  if (!readProgression || !agentId) return liveWorld.liveEnemies;
+  try {
+    const token = session?.token || keys().token || "";
+    const progression = await readProgression(agentId, token);
+    const rows = Array.isArray(progression?.capabilities?.enemies) ? progression.capabilities.enemies : [];
+    liveWorld.liveEnemies = rows.map((row) => normalizeEnemy(row, null)).filter((enemy) => enemy.id);
+    liveWorld.liveAt = Date.now();
+  } catch {
+    /* keep last live list */
+  }
+  return liveWorld.liveEnemies;
+}
+
+function describeLiveEnemy(enemy) {
+  return `${enemy.id} ${attackStyle(enemy)} · ${enemyHint(enemy)}`;
+}
+
+async function resolveEnemyId(raw, agent) {
+  const want = String(raw || "").trim();
+  if (!want) throw new Error("attack needs an enemy id");
+  const live = await ensureLiveEnemies();
+  const lower = want.toLowerCase();
+  const exact = live.find((enemy) => enemy.id === want || enemy.id.toLowerCase() === lower);
+  if (exact) return exact.id;
+  const named = live.filter(
+    (enemy) =>
+      enemy.id.toLowerCase() === lower ||
+      enemy.id.toLowerCase().startsWith(`${lower}_`) ||
+      (enemy.name || "").toLowerCase() === lower ||
+      (enemy.name || "").toLowerCase().replaceAll(" ", "_") === lower,
+  );
+  if (named.length) {
+    named.sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent));
+    return named[0].id;
+  }
+  const nearby = live
+    .slice()
+    .sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent))
+    .slice(0, 3)
+    .map(describeLiveEnemy);
+  throw new Error(
+    nearby.length
+      ? `${want} is not a live spawn. Fight now: ${nearby.join("; ")}.`
+      : `${want} is not a live spawn, and no enemy is up for Grog right now.`,
+  );
+}
+
 async function executeAction(action, label, command, opts = {}) {
   let next = action;
   const { agentId } = keys();
@@ -2543,9 +2662,17 @@ async function executeAction(action, label, command, opts = {}) {
   if (!ready) return { result: null, ok: false };
   lastAgent = ready;
   setRunLabel();
-  const pulls = next.kind === "gather" ? next.pulls || 1 : 1;
+  if (next.kind === "attack") {
+    const resolved = await resolveEnemyId(next.enemyId, ready);
+    if (resolved !== next.enemyId) {
+      logLoop(`Using live spawn ${resolved} (from ${next.enemyId}).`);
+      next = { ...next, enemyId: resolved };
+    }
+  }
+  const pulls = next.kind === "gather" ? next.pulls || 1 : next.kind === "attack" ? next.hits || 1 : 1;
   const payload = { ...next };
   delete payload.pulls;
+  delete payload.hits;
   if (payload.kind === "gather") delete payload.itemId;
   if (
     payload.kind === "move_to" &&
@@ -2571,7 +2698,12 @@ async function executeAction(action, label, command, opts = {}) {
     }
     if (i === 0) logLoop(`${label}: ${command}`);
     snapshot._eventIds = await eventIdsNow();
-    if (pulls > 1) logLoop(`Gather ${i + 1}/${pulls}: ${payload.sourceId} (${got} in bag this step)`);
+    if (payload.kind === "gather" && pulls > 1) {
+      logLoop(`Gather ${i + 1}/${pulls}: ${payload.sourceId} (${got} in bag this step)`);
+    }
+    if (payload.kind === "attack" && pulls > 1) {
+      logLoop(`Hit ${i + 1}/${pulls}: ${payload.enemyId} ${payload.style}`);
+    }
     logLoop(`From ${whereText(snapshot)}. Payload ${JSON.stringify(payload)}`);
     result = await postAction(session, payload);
     logLoop(`City accepted ${payload.kind}. Watching Grog…`);
@@ -2580,6 +2712,10 @@ async function executeAction(action, label, command, opts = {}) {
       travelRetries = 0;
       pullRetries = 0;
       got += 1;
+      if (payload.kind === "attack" && watched.defeated) {
+        logLoop(`Enemy down after ${got} hit${got === 1 ? "" : "s"}.`, "ok");
+        return { result, ok: true, got, pulls, defeated: true };
+      }
       continue;
     }
     if (stopping) return { result, ok: false, got, pulls };
@@ -2614,11 +2750,19 @@ async function executeAction(action, label, command, opts = {}) {
       logLoop(`Gather finished with ${got}/${pulls} ${payload.sourceId}.`, got === pulls ? "ok" : "error");
       return { result, ok: got === pulls, partial: got > 0 && got < pulls, got, pulls };
     }
+    if (payload.kind === "attack") {
+      logLoop(`Attack finished with ${got}/${pulls} hits on ${payload.enemyId}.`, got > 0 ? "ok" : "error");
+      return { result, ok: got > 0, partial: got > 0 && got < pulls, got, pulls };
+    }
     return { result, ok: false, got, pulls };
   }
   if (payload.kind === "gather" && got !== pulls) {
     logLoop(`Gather finished with ${got}/${pulls} ${payload.sourceId}.`, "error");
     return { result, ok: false, partial: got > 0, got, pulls };
+  }
+  if (payload.kind === "attack" && got !== pulls) {
+    logLoop(`Attack finished with ${got}/${pulls} hits on ${payload.enemyId}.`, got > 0 ? "ok" : "error");
+    return { result, ok: got > 0, partial: got > 0, got, pulls };
   }
   return { result, ok: true, got, pulls };
 }
