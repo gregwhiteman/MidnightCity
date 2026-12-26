@@ -45,6 +45,21 @@ header {
   padding-bottom: 0.75rem;
 }
 
+.header-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.header-brand-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -969,65 +984,115 @@ button.cheat-cmd span {
 }
 
 @media (max-width: 900px) {
-  .sheet {
-    grid-template-columns: 1fr;
+  :root {
+    --piece-size: 38px;
   }
-  .left {
-    position: static;
-  }
-  .header-actions {
-    gap: 0.45rem;
-  }
-}
 
-@media (max-width: 700px) {
   body {
-    padding: 0.7rem;
-    padding-left: max(0.7rem, env(safe-area-inset-left));
-    padding-right: max(0.7rem, env(safe-area-inset-right));
-    padding-bottom: max(0.9rem, env(safe-area-inset-bottom));
+    padding: 0.6rem;
+    padding-left: max(0.6rem, env(safe-area-inset-left));
+    padding-right: max(0.6rem, env(safe-area-inset-right));
+    padding-bottom: max(1.1rem, env(safe-area-inset-bottom));
   }
 
   header {
     flex-direction: column;
     align-items: stretch;
-    gap: 0.55rem;
+    gap: 0.5rem;
+    margin: 0 0 0.7rem;
+    padding-top: max(0.4rem, env(safe-area-inset-top));
+    padding-bottom: 0.55rem;
+  }
+
+  .header-brand {
+    justify-content: space-between;
+    width: 100%;
   }
 
   header h1 {
-    font-size: 1.35rem;
+    font-size: 1.2rem;
+    line-height: 1.15;
   }
 
   .header-actions {
-    justify-content: flex-start;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.35rem;
+    width: 100%;
+    justify-content: stretch;
   }
 
   #open-loop,
   #open-inv,
   #open-listings,
   #home-link,
-  #close-loop,
-  .connect-toggle {
-    font-size: 0.95rem;
-    padding: 0.55rem 0.75rem;
-    min-height: 2.75rem;
+  #close-loop {
+    font-size: 0.78rem;
+    font-weight: 800;
+    padding: 0.55rem 0.15rem;
+    min-height: 2.6rem;
+    width: 100%;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-sizing: border-box;
+    touch-action: manipulation;
+  }
+
+  .connect-toggle {
+    font-size: 0.8rem;
+    font-weight: 800;
+    padding: 0.4rem 0.7rem;
+    min-height: 2.4rem;
+    display: inline-flex;
+    align-items: center;
+    touch-action: manipulation;
   }
 
   #run-state {
-    font-size: 1rem;
-    width: 100%;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    width: auto;
+    max-width: 7.5rem;
+    line-height: 1.2;
+    text-align: right;
+  }
+
+  .sheet {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  .left {
+    position: static;
   }
 
   .doll {
-    --equip-h: 18.5rem;
-    grid-template-columns: 3.35rem auto 3.35rem;
-    gap: 0.3rem;
+    --equip-h: min(21.5rem, 46vh);
+    width: 100%;
+    max-width: 24rem;
+    margin: 0 auto;
+    grid-template-columns: 3.55rem minmax(0, 1fr) 3.55rem;
+    gap: 0.28rem;
+  }
+
+  .portrait {
+    width: 100%;
+    height: var(--equip-h);
+    max-width: none;
+  }
+
+  .rack-slot {
+    padding: 0.12rem 0.08rem;
+    gap: 0.06rem;
   }
 
   .rack-slot .slot-label {
-    font-size: 0.5rem;
+    font-size: 0.62rem;
+    letter-spacing: 0.02em;
   }
 
   .left,
@@ -1035,25 +1100,62 @@ button.cheat-cmd span {
   .control section,
   .inventory-page,
   .listings-page {
-    padding: 0.75rem;
+    padding: 0.7rem;
+  }
+
+  h2 {
+    font-size: 0.78rem;
   }
 
   dl {
-    grid-template-columns: 5.2rem 1fr;
+    grid-template-columns: 5.6rem minmax(0, 1fr);
+    font-size: 0.95rem;
+    gap: 0.35rem 0.55rem;
+  }
+
+  dd {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  .skill-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    font-size: 0.95rem;
+  }
+
+  .skill-xp {
+    grid-column: 1 / -1;
+    font-size: 0.8rem;
   }
 
   .inv-board {
     grid-template-columns: 1fr;
   }
 
-  .listings-filter,
-  .listings-post {
-    flex-direction: column;
+  .inv-item {
+    font-size: 0.95rem;
+  }
+
+  .listings-filter {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: stretch;
+  }
+
+  .listings-post {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 4.6rem;
+    align-items: stretch;
+  }
+
+  .listings-for,
+  .listings-post button[type="submit"] {
+    grid-column: 1 / -1;
   }
 
   .listing-row {
     align-items: flex-start;
+    font-size: 0.95rem;
   }
 
   .listing-meta {
@@ -1061,33 +1163,58 @@ button.cheat-cmd span {
     width: 100%;
   }
 
-  .listing-row button {
+  .listing-row button,
+  .listings-filter button,
+  .listings-post button {
     min-height: 2.75rem;
+    margin: 0;
+    touch-action: manipulation;
   }
 
   #page-control.control,
   dialog.control {
-    font-size: 1.05rem;
+    font-size: 1rem;
+    line-height: 1.35;
   }
 
   .modal-head {
     flex-wrap: wrap;
-    gap: 0.45rem;
+    gap: 0.4rem;
   }
 
   .modal-head h2,
   .control h2 {
-    font-size: 1.2rem;
+    font-size: 1.05rem;
+    letter-spacing: 0.06em;
+  }
+
+  .control h3 {
+    font-size: 0.82rem;
   }
 
   .control .hint,
   .control label,
   .control #loop-msg,
-  .control #connect-msg,
+  .control #connect-msg {
+    font-size: 0.92rem;
+  }
+
   .control button,
   .control input,
   .control select {
-    font-size: 1rem;
+    font-size: 16px;
+    touch-action: manipulation;
+  }
+
+  .control button {
+    padding: 0.7rem 0.85rem;
+    min-height: 2.75rem;
+  }
+
+  .control input,
+  .control select {
+    padding: 0.7rem 0.65rem;
+    min-height: 2.75rem;
   }
 
   .control li.step input[data-command],
@@ -1095,15 +1222,22 @@ button.cheat-cmd span {
   .control li.interrupt select,
   .control li.interrupt input[data-value],
   .control li.interrupt input[data-command] {
-    font-size: 1rem;
+    font-size: 16px;
   }
 
   .send-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .send-row input {
+    grid-column: 1 / -1;
+    font-size: 16px;
   }
 
   .send-row button {
     min-height: 2.85rem;
+    margin: 0;
+    width: 100%;
   }
 
   .control .log-block {
@@ -1111,20 +1245,74 @@ button.cheat-cmd span {
     top: auto;
   }
 
-  .control li.step {
-    grid-template-columns: minmax(0, 1fr) auto;
+  #loop-log {
+    max-height: 9.5rem;
+    font-size: 0.82rem;
   }
 
+  .control li.step {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .control li.step input[data-command] {
+    grid-column: 1 / -1;
+  }
+
+  .control li.step [data-up],
   .control li.step [data-remove] {
-    grid-column: 2;
+    margin: 0;
+    width: 100%;
+  }
+
+  .control li.interrupt {
+    grid-template-columns: auto minmax(0, 1fr) auto 4.4rem;
+    font-size: 0.9rem;
+  }
+
+  .control li.interrupt > span:nth-of-type(2) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .control li.interrupt [data-command] {
+    grid-column: 2 / 4;
+    grid-row: 2;
+  }
+
+  .control li.interrupt [data-remove] {
+    grid-column: 4;
+    grid-row: 2;
+    margin: 0;
+    width: 100%;
+  }
+
+  .loop-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.4rem;
+  }
+
+  .loop-actions button {
+    margin: 0;
+    width: 100%;
+  }
+
+  #queue-list .queue-step {
+    font-size: 0.9rem;
   }
 
   dialog.control,
   dialog.cheat {
-    width: calc(100% - 0.6rem);
-    max-height: min(94dvh, 56rem);
+    width: 100%;
+    max-width: none;
+    max-height: 100dvh;
+    height: 100dvh;
     padding: 0.75rem;
-    margin: 0.3rem;
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(0.9rem, env(safe-area-inset-bottom));
+    margin: 0;
+    border-radius: 0;
+    box-sizing: border-box;
   }
 
   .cheat-list {
@@ -1133,12 +1321,35 @@ button.cheat-cmd span {
 
   button.cheat-cmd {
     min-height: 2.85rem;
+    font-size: 0.95rem;
+  }
+
+  button.cheat-cmd span {
+    font-size: 0.82rem;
   }
 }
 
 @media (max-width: 420px) {
   .doll {
-    --equip-h: 16.5rem;
-    grid-template-columns: 2.9rem auto 2.9rem;
+    --equip-h: min(19.5rem, 44vh);
+    grid-template-columns: 3.2rem minmax(0, 1fr) 3.2rem;
+  }
+
+  header h1 {
+    font-size: 1.1rem;
+  }
+
+  #open-loop,
+  #open-inv,
+  #open-listings,
+  #home-link {
+    font-size: 0.72rem;
+    padding: 0.5rem 0.1rem;
+  }
+}
+
+@media (display-mode: standalone) {
+  header {
+    padding-top: max(0.55rem, env(safe-area-inset-top));
   }
 }
