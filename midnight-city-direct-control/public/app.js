@@ -11,6 +11,10 @@ const {
   releaseSessionKeepalive,
   postAction,
   skillGet,
+  listMerchants,
+  readStats,
+  readStaticWorld,
+  readProgression,
   listTradeOffers,
   isBusy,
 } = window.MCITY || {};
@@ -1433,6 +1437,7 @@ const COMMAND_SHEET = [
   },
   {
     group: "Fight",
+    note: "Live enemies are listed below with level and tile. Tap one to fill attack.",
     items: [
       { word: "attack", args: "<enemyId> <melee|ranged>" },
     ],
@@ -1446,6 +1451,7 @@ const COMMAND_SHEET = [
   },
   {
     group: "Trade",
+    note: "Live stalls are listed below. Tap one to fill trade with the stall name, item, and batch size.",
     items: [
       { word: "trade", args: "<merchantName> <itemId> <quantity>" },
       { word: "send-crystal", args: "<recipientAgentId> <quantity>" },
@@ -1546,6 +1552,15 @@ const LOCATION_IDS = [
   "wilderness",
 ];
 
+const liveWorld = {
+  areas: [],
+  enemies: [],
+  merchants: [],
+  sources: [],
+};
+let staticWorldCache = null;
+let cheatWorldLoading = false;
+
 function commandButton(item) {
   const fill = item.fill || (item.args ? `${item.word} ` : item.word);
   return `<button type="button" class="cheat-cmd" data-fill="${esc(fill)}"><strong>${esc(item.word)}</strong>${
@@ -1559,7 +1574,101 @@ function locationButton(id, note) {
   )}</span></button>`;
 }
 
-function renderCheatSheet(liveAreas) {
+function enemyWhere(enemy) {
+  const area = enemy.areaId ? prettyArea(enemy.areaId) : "";
+  const tile =
+    enemy.x != null && enemy.y != null
+      ? `${enemy.spaceId || enemy.areaId || "tile"} (${enemy.x}, ${enemy.y})`
+      : "";
+  if (area && tile && enemy.spaceId && enemy.spaceId !== enemy.areaId) return `${area} · ${tile}`;
+  return tile || area || "unknown";
+}
+
+function attackFill(enemy) {
+  const style =
+    enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
+  return `attack ${enemy.id} ${style}`;
+}
+
+function enemyHint(enemy) {
+  const bits = [`lv ${enemy.requiredLevel}`, enemyWhere(enemy)];
+  if (enemy.health != null) bits.push(`hp ${enemy.health}`);
+  return bits.filter(Boolean).join(" · ");
+}
+
+function tradeQtyFor(merchant, inv) {
+  const item = merchant.trade?.itemId || merchant.offer?.acceptsItemId;
+  const min = Number(merchant.trade?.minQuantity || merchant.offer?.acceptsQuantity || 1) || 1;
+  const mult = Number(merchant.trade?.batchMultiple || min) || min;
+  const have = Number(inv?.[item] || 0);
+  if (have >= min) return Math.max(min, Math.floor(have / mult) * mult);
+  return min;
+}
+
+function tradeFill(merchant, inv) {
+  const name = merchant.trade?.merchantName || merchant.name;
+  const item = merchant.trade?.itemId || merchant.offer?.acceptsItemId;
+  return `trade ${name} ${item} ${tradeQtyFor(merchant, inv)}`;
+}
+
+function tradeHint(merchant) {
+  const offer = merchant.offer || {};
+  const pos = merchant.position || {};
+  const loc = pos.spaceId ? prettyArea(pos.spaceId) : "";
+  const deal = `${offer.acceptsQuantity || ""} ${itemName(offer.acceptsItemId)} → ${offer.paysQuantity || ""} ${itemName(offer.paysItemId)}`.trim();
+  return [deal, loc].filter(Boolean).join(" · ");
+}
+
+function enemyButton(enemy) {
+  return `<button type="button" class="cheat-cmd" data-fill="${esc(attackFill(enemy))}"><strong>${esc(
+    enemy.name || enemy.id,
+  )}</strong><span>${esc(`${enemy.id} · ${enemyHint(enemy)}`)}</span></button>`;
+}
+
+function merchantButton(merchant) {
+  const inv = lastAgent?.inventory || {};
+  const name = merchant.trade?.merchantName || merchant.name;
+  return `<button type="button" class="cheat-cmd" data-fill="${esc(tradeFill(merchant, inv))}"><strong>${esc(
+    name,
+  )}</strong><span>${esc(tradeHint(merchant))}</span></button>`;
+}
+
+function enemiesCheatHtml() {
+  const enemies = liveWorld.enemies;
+  if (!enemies.length) {
+    return `<div class="cheat-group" id="cheat-enemies"><h3>Enemies</h3><p class="hint">${
+      cheatWorldLoading ? "Loading enemy list…" : "No enemies loaded yet. Close and open Cheats to retry."
+    }</p></div>`;
+  }
+  const byArea = new Map();
+  for (const enemy of enemies) {
+    const key = enemy.areaId || "unknown";
+    if (!byArea.has(key)) byArea.set(key, []);
+    byArea.get(key).push(enemy);
+  }
+  const areas = [...byArea.keys()].sort((a, b) => prettyArea(a).localeCompare(prettyArea(b)));
+  const blocks = areas.map((areaId) => {
+    const rows = byArea.get(areaId).slice().sort((a, b) => a.requiredLevel - b.requiredLevel || (a.name || a.id).localeCompare(b.name || b.id));
+    return `<h4 class="cheat-sub">${esc(prettyArea(areaId))} · ${rows.length}</h4><div class="cheat-list">${rows
+      .map(enemyButton)
+      .join("")}</div>`;
+  });
+  return `<div class="cheat-group" id="cheat-enemies"><h3>Enemies</h3><p class="hint">${enemies.length} enemies. Tap to fill attack with melee, or type attack in Send to pick ranged.</p>${blocks.join("")}</div>`;
+}
+
+function merchantsCheatHtml() {
+  const merchants = liveWorld.merchants;
+  if (!merchants.length) {
+    return `<div class="cheat-group" id="cheat-merchants"><h3>Merchants</h3><p class="hint">${
+      cheatWorldLoading ? "Loading stalls…" : "No stalls loaded yet. Close and open Cheats to retry."
+    }</p></div>`;
+  }
+  return `<div class="cheat-group" id="cheat-merchants"><h3>Merchants</h3><p class="hint">${merchants.length} live stalls. Tap to fill trade.</p><div class="cheat-list">${merchants
+    .map(merchantButton)
+    .join("")}</div></div>`;
+}
+
+function renderCheatSheet() {
   const body = document.getElementById("cheat-body");
   if (!body) return;
   const commandHtml = COMMAND_SHEET.map((group) => {
@@ -1569,9 +1678,9 @@ function renderCheatSheet(liveAreas) {
       .join("")}</div></div>`;
   }).join("");
   let liveHtml = "";
-  if (Array.isArray(liveAreas) && liveAreas.length) {
-    const reachable = liveAreas.filter((area) => area.moveAreaAvailable !== false);
-    const blocked = liveAreas.filter((area) => area.moveAreaAvailable === false);
+  if (liveWorld.areas.length) {
+    const reachable = liveWorld.areas.filter((area) => area.moveAreaAvailable !== false);
+    const blocked = liveWorld.areas.filter((area) => area.moveAreaAvailable === false);
     const rows = [...reachable, ...blocked];
     liveHtml = `<div class="cheat-group" id="cheat-live-areas"><h3>Reachable now</h3><div class="cheat-list">${rows
       .map((area) =>
@@ -1585,30 +1694,132 @@ function renderCheatSheet(liveAreas) {
   const locationHtml = `<div class="cheat-group"><h3>Locations</h3><div class="cheat-list">${LOCATION_IDS.map((id) =>
     locationButton(id),
   ).join("")}</div></div>`;
-  body.innerHTML = `${commandHtml}${liveHtml}${locationHtml}`;
+  body.innerHTML = `${commandHtml}${enemiesCheatHtml()}${merchantsCheatHtml()}${liveHtml}${locationHtml}`;
 }
 
 function openCheatSheet() {
   const sheet = document.getElementById("cheat-sheet");
   if (sheet) sheet.showModal();
-  refreshLiveAreas();
+  refreshCheatWorld();
 }
 
-async function refreshLiveAreas() {
-  if (!session || !skillGet) return;
+function normalizeEnemy(raw, live) {
+  const id = raw.id || raw.enemyId;
+  const hit = live?.get(id) || {};
+  const pos = hit.approachPosition || hit.position || raw.position || {};
+  return {
+    id,
+    name: raw.name || pretty(id),
+    areaId: hit.areaId || raw.areaId || pos.spaceId || "",
+    requiredLevel: Number(hit.requiredLevel ?? raw.requiredLevel ?? 0),
+    x: pos.x,
+    y: pos.y,
+    spaceId: pos.spaceId,
+    health: hit.health ?? raw.maxHealth ?? raw.health,
+    meleeFailureReason: hit.meleeFailureReason,
+    rangedFailureReason: hit.rangedFailureReason,
+  };
+}
+
+function mergeEnemies(catalog, liveList) {
+  const live = new Map();
+  for (const row of liveList || []) {
+    const id = row.enemyId || row.id;
+    if (id) live.set(id, row);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of catalog || []) {
+    const enemy = normalizeEnemy(raw, live);
+    if (!enemy.id || seen.has(enemy.id)) continue;
+    seen.add(enemy.id);
+    out.push(enemy);
+  }
+  for (const row of liveList || []) {
+    const id = row.enemyId || row.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(normalizeEnemy(row, live));
+  }
+  out.sort((a, b) => a.requiredLevel - b.requiredLevel || (a.name || "").localeCompare(b.name || "") || a.id.localeCompare(b.id));
+  return out;
+}
+
+function normalizeSource(raw) {
+  const id = raw.id || raw.sourceId;
+  if (!id) return null;
+  return {
+    id,
+    name: raw.name || pretty(id),
+    skill: raw.skill || "",
+    requiredLevel: Number(raw.requiredLevel ?? raw.level ?? 0),
+  };
+}
+
+async function loadStaticWorld() {
+  if (staticWorldCache || !readStats || !readStaticWorld) return staticWorldCache;
+  const stats = await readStats();
+  const version = stats?.staticVersion;
+  if (!version) return null;
+  const data = await readStaticWorld(version);
+  const content = data?.staticWorld?.gameContent || data?.gameContent || {};
+  staticWorldCache = {
+    version,
+    enemies: Array.isArray(content.enemies) ? content.enemies : [],
+    sources: Array.isArray(content.sources) ? content.sources : [],
+  };
+  return staticWorldCache;
+}
+
+async function refreshCheatWorld() {
+  if (cheatWorldLoading) return;
+  cheatWorldLoading = true;
   try {
-    const data = await skillGet(session, "areas");
-    const list = Array.isArray(data?.areas) ? data.areas : Array.isArray(data) ? data : [];
-    const areas = list
-      .map((area) => ({
-        areaId: area.areaId || area.id,
-        name: area.name || area.label,
-        moveAreaAvailable: area.moveAreaAvailable,
-      }))
-      .filter((area) => area.areaId);
-    if (areas.length) renderCheatSheet(areas);
+    const agentId = keys().agentId;
+    const token = session?.token || keys().token || "";
+    const [world, merchantsData, progression, areasData] = await Promise.all([
+      loadStaticWorld().catch(() => staticWorldCache),
+      listMerchants ? listMerchants().catch(() => null) : null,
+      readProgression && agentId ? readProgression(agentId, token).catch(() => null) : null,
+      session && skillGet ? skillGet(session, "areas").catch(() => null) : null,
+    ]);
+    const catalog = world?.enemies || staticWorldCache?.enemies || [];
+    const liveEnemies = Array.isArray(progression?.capabilities?.enemies) ? progression.capabilities.enemies : [];
+    liveWorld.enemies = mergeEnemies(catalog, liveEnemies);
+    const merchants = merchantsData?.merchants || merchantsData;
+    liveWorld.merchants = Array.isArray(merchants) ? merchants.filter((row) => row?.name || row?.trade?.merchantName) : [];
+    const sourceMap = new Map();
+    for (const raw of world?.sources || staticWorldCache?.sources || []) {
+      const source = normalizeSource(raw);
+      if (source) sourceMap.set(source.id, source);
+    }
+    for (const raw of progression?.capabilities?.sources || []) {
+      const source = normalizeSource(raw);
+      if (source) sourceMap.set(source.id, { ...sourceMap.get(source.id), ...source });
+    }
+    const gather = window.MCITY_CRAFT?.gather || {};
+    for (const [itemId, info] of Object.entries(gather)) {
+      const id = info?.sourceId || info;
+      if (!id || sourceMap.has(id)) continue;
+      sourceMap.set(id, { id, name: pretty(id), skill: "", requiredLevel: 0, itemId });
+    }
+    liveWorld.sources = [...sourceMap.values()].sort((a, b) => a.id.localeCompare(b.id));
+    if (areasData) {
+      const list = Array.isArray(areasData?.areas) ? areasData.areas : Array.isArray(areasData) ? areasData : [];
+      liveWorld.areas = list
+        .map((area) => ({
+          areaId: area.areaId || area.id,
+          name: area.name || area.label,
+          moveAreaAvailable: area.moveAreaAvailable,
+        }))
+        .filter((area) => area.areaId);
+    }
+    commandCatalogCache = null;
+    renderCheatSheet();
   } catch {
-    /* static location list still shows */
+    renderCheatSheet();
+  } finally {
+    cheatWorldLoading = false;
   }
 }
 
@@ -1771,16 +1982,128 @@ function commandCatalog() {
     }
   }
   for (const id of LOCATION_IDS) add(`move-area ${id}`, prettyArea(id));
+  for (const id of LOCATION_IDS) add(`sleep ${id}`, prettyArea(id));
   commandCatalogCache = rows;
   return rows;
 }
 
+function bagItemIds() {
+  const inv = lastAgent?.inventory || {};
+  return Object.keys(inv).filter((id) => Number(inv[id]) > 0);
+}
+
+function addSuggestion(rows, seen, value, hint) {
+  const text = String(value || "").trim();
+  if (!text || seen.has(text)) return;
+  seen.add(text);
+  rows.push({ value: text, hint: hint || "" });
+}
+
+function restTokens(rest) {
+  return String(rest || "")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function blobMatches(blob, rest) {
+  const tokens = restTokens(rest);
+  if (!tokens.length) return true;
+  const hay = String(blob || "").toLowerCase();
+  return tokens.every((token) => hay.includes(token) || hay.includes(token.replaceAll("-", "_")));
+}
+
 function filterCommandSuggestions(query) {
-  const q = String(query || "").trimStart().toLowerCase();
+  const raw = String(query || "").trimStart();
+  const q = raw.toLowerCase();
   if (!q) return [];
-  const hits = commandCatalog().filter((row) => row.value.toLowerCase().startsWith(q));
-  hits.sort((a, b) => a.value.length - b.value.length || a.value.localeCompare(b.value));
-  return hits.slice(0, 14);
+  const space = raw.search(/\s/);
+  const verb = (space === -1 ? raw : raw.slice(0, space)).toLowerCase().replaceAll("_", "-");
+  const rest = space === -1 ? "" : raw.slice(space + 1);
+  const rows = [];
+  const seen = new Set();
+  const add = (value, hint) => addSuggestion(rows, seen, value, hint);
+
+  if (space === -1) {
+    for (const row of commandCatalog()) {
+      if (row.value.toLowerCase().startsWith(q)) add(row.value, row.hint);
+    }
+    rows.sort((a, b) => a.value.length - b.value.length || a.value.localeCompare(b.value));
+    return rows.slice(0, 14);
+  }
+
+  if (verb === "attack") {
+    const tokens = restTokens(rest);
+    const last = tokens.at(-1) || "";
+    const style = last === "melee" || last === "ranged" ? last : null;
+    const nameRest = style ? tokens.slice(0, -1).join(" ") : rest;
+    for (const enemy of liveWorld.enemies) {
+      if (!blobMatches(`${enemy.id} ${enemy.name} ${enemy.areaId} ${enemy.spaceId || ""} ${enemy.requiredLevel}`, nameRest)) {
+        continue;
+      }
+      const preferred =
+        enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
+      const styles = style ? [style] : [preferred, preferred === "melee" ? "ranged" : "melee"];
+      for (const next of styles) add(`attack ${enemy.id} ${next}`, enemyHint(enemy));
+    }
+  }
+
+  if (verb === "trade") {
+    const inv = lastAgent?.inventory || {};
+    for (const merchant of liveWorld.merchants) {
+      const name = merchant.trade?.merchantName || merchant.name;
+      const item = merchant.trade?.itemId || merchant.offer?.acceptsItemId;
+      const pos = merchant.position || {};
+      if (!blobMatches(`${name} ${item} ${pos.spaceId || ""} ${itemName(item)}`, rest)) continue;
+      add(tradeFill(merchant, inv), tradeHint(merchant));
+    }
+  }
+
+  if (verb === "gather") {
+    for (const source of liveWorld.sources) {
+      if (!blobMatches(`${source.id} ${source.name} ${source.skill}`, rest)) continue;
+      add(
+        `gather ${source.id} 20`,
+        `${source.name}${source.skill ? ` · ${source.skill}` : ""}${source.requiredLevel ? ` ${source.requiredLevel}` : ""}`,
+      );
+    }
+  }
+
+  if (verb === "equip" || verb === "use-item") {
+    for (const id of bagItemIds()) {
+      if (!blobMatches(`${id} ${itemName(id)}`, rest)) continue;
+      add(`${verb} ${id}`, itemName(id));
+    }
+  }
+
+  if (verb === "unequip") {
+    for (const slot of EQUIP_SLOTS) {
+      if (!blobMatches(slot, rest)) continue;
+      add(`unequip ${slot}`, slot);
+    }
+  }
+
+  if (verb === "move-area" || verb === "move" || verb === "goto") {
+    const ids = liveWorld.areas.length ? liveWorld.areas.map((area) => area.areaId) : LOCATION_IDS;
+    for (const id of ids) {
+      if (!blobMatches(`${id} ${prettyArea(id)}`, rest)) continue;
+      add(`move-area ${id}`, prettyArea(id));
+    }
+  }
+
+  if (verb === "sleep") {
+    for (const id of LOCATION_IDS) {
+      if (!blobMatches(`${id} ${prettyArea(id)}`, rest)) continue;
+      add(`sleep ${id}`, prettyArea(id));
+    }
+  }
+
+  for (const row of commandCatalog()) {
+    if (row.value.toLowerCase().startsWith(q)) add(row.value, row.hint);
+  }
+
+  rows.sort((a, b) => a.value.length - b.value.length || a.value.localeCompare(b.value));
+  return rows.slice(0, 18);
 }
 
 function suggestBox() {
@@ -1863,6 +2186,44 @@ function moveCommandSuggest(delta) {
 function selectedCommandSuggest() {
   const box = suggestBox();
   return box?.querySelector('button[aria-selected="true"]')?.dataset.fill || "";
+}
+
+function handleCommandSuggestKeys(event, input) {
+  if (!input || event.target !== input) return false;
+  if (commandSuggestOpen() && suggestInput === input) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveCommandSuggest(1);
+      return true;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveCommandSuggest(-1);
+      return true;
+    }
+    if (event.key === "Tab") {
+      const fill = selectedCommandSuggest();
+      if (fill) {
+        event.preventDefault();
+        acceptCommandSuggest(input, fill);
+      }
+      return true;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      hideCommandSuggest();
+      return true;
+    }
+    if (event.key === "Enter") {
+      const fill = selectedCommandSuggest();
+      if (fill && fill !== input.value.trim()) {
+        event.preventDefault();
+        acceptCommandSuggest(input, fill);
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function actionFor(step) {
@@ -2594,6 +2955,7 @@ async function connectControl() {
     showConnectMsg("Connected. Toggle Connect off, or close this page, to release Grog.", "ok");
     logLoop("Connected.", "ok");
     await refreshState();
+    refreshCheatWorld();
   } catch (error) {
     lastError = error.message;
     await refreshState().catch(() => {});
@@ -2647,39 +3009,7 @@ oneCommand.addEventListener("input", () => {
 });
 oneCommand.addEventListener("focus", () => renderCommandSuggest(oneCommand));
 oneCommand.addEventListener("keydown", (event) => {
-  if (commandSuggestOpen() && suggestInput === oneCommand) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      moveCommandSuggest(1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      moveCommandSuggest(-1);
-      return;
-    }
-    if (event.key === "Tab") {
-      const fill = selectedCommandSuggest();
-      if (fill) {
-        event.preventDefault();
-        acceptCommandSuggest(oneCommand, fill);
-      }
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      hideCommandSuggest();
-      return;
-    }
-    if (event.key === "Enter") {
-      const fill = selectedCommandSuggest();
-      if (fill && fill !== oneCommand.value.trim()) {
-        event.preventDefault();
-        acceptCommandSuggest(oneCommand, fill);
-        return;
-      }
-    }
-  }
+  if (handleCommandSuggestKeys(event, oneCommand)) return;
   if (event.key !== "Enter") return;
   event.preventDefault();
   hideCommandSuggest();
@@ -2777,6 +3107,16 @@ interruptsEl?.addEventListener("focusin", (event) => {
   if (event.target.dataset.command == null) return;
   renderCommandSuggest(event.target);
 });
+interruptsEl?.addEventListener("keydown", (event) => {
+  if (event.target.dataset.command == null) return;
+  handleCommandSuggestKeys(event, event.target);
+});
+interruptsEl?.addEventListener("focusout", () => {
+  setTimeout(() => {
+    if (document.activeElement?.closest("#cmd-suggest")) return;
+    if (suggestInput && suggestInput.closest("#interrupts")) hideCommandSuggest();
+  }, 120);
+});
 
 stepsEl.addEventListener("click", (event) => {
   const li = event.target.closest("li.step");
@@ -2804,39 +3144,7 @@ stepsEl.addEventListener("focusin", (event) => {
 });
 stepsEl.addEventListener("keydown", (event) => {
   if (event.target.dataset.command == null) return;
-  if (commandSuggestOpen() && suggestInput === event.target) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      moveCommandSuggest(1);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      moveCommandSuggest(-1);
-      return;
-    }
-    if (event.key === "Tab") {
-      const fill = selectedCommandSuggest();
-      if (fill) {
-        event.preventDefault();
-        acceptCommandSuggest(event.target, fill);
-      }
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      hideCommandSuggest();
-      return;
-    }
-    if (event.key === "Enter") {
-      const fill = selectedCommandSuggest();
-      if (fill && fill !== event.target.value.trim()) {
-        event.preventDefault();
-        acceptCommandSuggest(event.target, fill);
-        return;
-      }
-    }
-  }
+  if (handleCommandSuggestKeys(event, event.target)) return;
   if (event.key !== "Enter") return;
   event.preventDefault();
   hideCommandSuggest();
@@ -2886,6 +3194,7 @@ if (!window.MCITY) {
     if (lastAgent) renderDoll(lastAgent);
   });
   renderCheatSheet();
+  refreshCheatWorld();
   renderDoll(FALLBACK_AGENT);
   restoreControlView(stored);
   if (craftQueue?.status === "running" || stored.run?.running) {

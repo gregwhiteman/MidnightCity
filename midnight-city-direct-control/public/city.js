@@ -221,6 +221,22 @@
     });
   }
 
+  function listMerchants() {
+    return request("/api/skill/merchants");
+  }
+
+  function readStats() {
+    return request("/api/stats");
+  }
+
+  function readStaticWorld(version) {
+    return request(`/api/static-world/${encodeURIComponent(version)}`);
+  }
+
+  function readProgression(agentId, token) {
+    return request(`/api/skill/agents/${encodeURIComponent(agentId)}/progression`, token ? { token } : {});
+  }
+
   function isBusy(agent) {
     if (!agent) return false;
     if (agent.activeAction || agent.activeWork) return true;
@@ -242,6 +258,10 @@
     releaseSessionKeepalive,
     postAction,
     skillGet,
+    listMerchants,
+    readStats,
+    readStaticWorld,
+    readProgression,
     listTradeOffers,
     isBusy,
   };

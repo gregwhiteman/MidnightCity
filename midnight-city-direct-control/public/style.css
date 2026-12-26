@@ -766,6 +766,14 @@ dialog.cheat {
   font-size: 1rem;
 }
 
+.cheat-sub {
+  margin: 0.7rem 0 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
 .cheat-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
