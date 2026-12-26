@@ -1208,6 +1208,32 @@ function positiveInt(value, name, max = 2147483647) {
   return n;
 }
 
+function parseAttackCommand(args) {
+  const usage = "attack <species|enemyId|lvN> <melee|ranged> [hits]";
+  if (args.length < 2) throw new Error(usage);
+  const first = String(args[0] || "").toLowerCase();
+  const compact = first.match(/^(?:lv|level)(\d+)$/);
+  let huntLevel = null;
+  let enemyId = args[0];
+  let styleAt = 1;
+  if (compact) {
+    huntLevel = Number(compact[1]);
+    enemyId = `lv${huntLevel}`;
+    styleAt = 1;
+  } else if ((first === "lv" || first === "level") && /^\d+$/.test(args[1] || "")) {
+    huntLevel = Number(args[1]);
+    enemyId = `lv${huntLevel}`;
+    styleAt = 2;
+  }
+  const style = args[styleAt];
+  if (style !== "melee" && style !== "ranged") throw new Error(usage);
+  if (args.length !== styleAt + 1 && args.length !== styleAt + 2) throw new Error(usage);
+  const action = { kind: "attack", enemyId, style };
+  if (huntLevel != null) action.huntLevel = huntLevel;
+  if (args[styleAt + 1]) action.hits = positiveInt(args[styleAt + 1], "hits", 100);
+  return action;
+}
+
 function actionForCommand(line) {
   const text = String(line || "").trim();
   if (!text) throw new Error("Empty command");
@@ -1280,12 +1306,7 @@ function actionForCommand(line) {
     return { kind: "use_item", itemId: args[0] };
   }
   if (cmd === "attack") {
-    if (args.length < 2 || args.length > 3 || (args[1] !== "melee" && args[1] !== "ranged")) {
-      throw new Error("attack <species|enemyId> <melee|ranged> [hits]");
-    }
-    const action = { kind: "attack", enemyId: args[0], style: args[1] };
-    if (args[2]) action.hits = positiveInt(args[2], "hits", 100);
-    return action;
+    return parseAttackCommand(args);
   }
   if (cmd === "sleep") {
     if (args.length < 1 || args.length > 2) throw new Error("sleep <areaId> [durationMs]");
@@ -1439,9 +1460,9 @@ const COMMAND_SHEET = [
   },
   {
     group: "Fight",
-    note: "attack lizard_fern melee 20 hunts that species: closest spawn first, next closest after a kill, until the hits are done.",
+    note: "attack lizard_fern melee 20 hunts that species. attack lv5 melee 10 hunts any required-level 5 enemy until 10 hits land.",
     items: [
-      { word: "attack", args: "<species|enemyId> <melee|ranged> [hits]" },
+      { word: "attack", args: "<species|enemyId|lvN> <melee|ranged> [hits]" },
     ],
   },
   {
@@ -1679,9 +1700,27 @@ function liveEnemiesCheatHtml() {
     seen.add(species);
     unique.push(enemy);
   }
-  return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${live.length} live spawn${live.length === 1 ? "" : "s"}. Tap a species to hunt the closest one for 20 hits, then the next after it dies.</p><div class="cheat-list">${unique
+  const levelCounts = new Map();
+  for (const enemy of live) {
+    const lv = Number(enemy.requiredLevel);
+    if (!Number.isFinite(lv) || lv < 1) continue;
+    levelCounts.set(lv, (levelCounts.get(lv) || 0) + 1);
+  }
+  const levelButtons = [...levelCounts.keys()]
+    .sort((a, b) => a - b)
+    .map(
+      (lv) =>
+        `<button type="button" class="cheat-cmd" data-fill="${esc(`attack lv${lv} melee 20`)}"><strong>${esc(
+          `lv${lv}`,
+        )}</strong><span>${esc(`${levelCounts.get(lv)} spawn${levelCounts.get(lv) === 1 ? "" : "s"} · melee 20 hits`)}</span></button>`,
+    )
+    .join("");
+  const levelHtml = levelButtons
+    ? `<h4 class="cheat-sub">By level</h4><p class="hint">attack lv5 melee 10 hunts any required-level 5 enemy until 10 hits land.</p><div class="cheat-list">${levelButtons}</div>`
+    : "";
+  return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${live.length} live spawn${live.length === 1 ? "" : "s"}. Tap a species or a level. Hits keep going after each kill.</p><div class="cheat-list">${unique
     .map(enemyButton)
-    .join("")}</div></div>`;
+    .join("")}</div>${levelHtml}</div>`;
 }
 
 function enemiesCheatHtml() {
@@ -2101,6 +2140,20 @@ function filterCommandSuggestions(query) {
       .slice()
       .sort((a, b) => enemyDist(a, lastAgent) - enemyDist(b, lastAgent) || a.requiredLevel - b.requiredLevel);
     const seenSpecies = new Set();
+    const hits = hitsTok || "20";
+    const wantLevels = !nameRest || /^(lv|level|\d)/i.test(nameRest);
+    if (wantLevels) {
+      const levels = [...new Set(pool.map((enemy) => Number(enemy.requiredLevel)).filter((n) => Number.isFinite(n) && n > 0))].sort(
+        (a, b) => a - b,
+      );
+      const packed = nameRest.toLowerCase().replaceAll(/\s+/g, "");
+      for (const lv of levels) {
+        const key = `lv${lv}`;
+        if (nameRest && !blobMatches(`${key} level ${lv} lv ${lv}`, nameRest) && !key.startsWith(packed)) continue;
+        const styles = style ? [style] : ["melee", "ranged"];
+        for (const next of styles) add(`attack ${key} ${next} ${hits}`, `any required level ${lv}`);
+      }
+    }
     for (const enemy of pool) {
       const species = speciesKey(enemy.id);
       const blob = `${species} ${enemy.id} ${enemy.name} ${enemy.areaId} ${enemy.spaceId || ""} ${enemy.requiredLevel}`;
@@ -2109,7 +2162,6 @@ function filterCommandSuggestions(query) {
       seenSpecies.add(species);
       const preferred = attackStyle(enemy);
       const styles = style ? [style] : [preferred, preferred === "melee" ? "ranged" : "melee"];
-      const hits = hitsTok || "20";
       for (const next of styles) add(`attack ${species} ${next} ${hits}`, `${enemy.name} · closest ${enemyHint(enemy)}`);
     }
   }
@@ -2647,9 +2699,17 @@ function normalizeHunt(raw) {
     .replaceAll(/\s+/g, "_");
 }
 
+function huntLevelFrom(raw) {
+  const hunt = normalizeHunt(raw);
+  const match = hunt.match(/^(?:lv|level)_?(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+
 function enemyMatchesHunt(enemy, raw) {
   const hunt = normalizeHunt(raw);
   if (!hunt) return false;
+  const level = huntLevelFrom(raw);
+  if (level != null) return Number(enemy.requiredLevel) === level;
   const id = String(enemy.id || "").toLowerCase();
   const nameKey = String(enemy.name || "")
     .toLowerCase()
@@ -2745,6 +2805,7 @@ async function executeAction(action, label, command, opts = {}) {
   const payload = { ...next };
   delete payload.pulls;
   delete payload.hits;
+  delete payload.huntLevel;
   if (payload.kind === "gather") delete payload.itemId;
   if (
     payload.kind === "move_to" &&
