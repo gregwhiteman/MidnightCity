@@ -19,20 +19,18 @@
 <body>
   <header>
     <div class="header-brand">
-      <div>
+      <div class="header-title">
         <h1 id="agent-name">Grog</h1>
-        <p id="control-line">Public profile from the City directory feed.</p>
-      </div>
-      <div class="header-brand-actions">
         <p id="run-state">stopped</p>
-        <button type="button" id="connect" class="connect-toggle" aria-pressed="false">Connect</button>
+        <p id="control-line">Public profile from the City directory feed.</p>
       </div>
     </div>
     <nav class="header-actions" aria-label="Pages">
+      <button type="button" id="connect" class="connect-toggle" aria-pressed="false">Connect</button>
       <a href="#grog" id="home-link">Grog</a>
-      <a href="#inventory" id="open-inv">Inventory</a>
-      <a href="#listings" id="open-listings">Listings</a>
-      <a href="#control" id="open-loop">Control</a>
+      <a href="#inventory" id="open-inv"><span class="nav-long">Inventory</span><span class="nav-short">Inv</span></a>
+      <a href="#listings" id="open-listings"><span class="nav-long">Listings</span><span class="nav-short">List</span></a>
+      <a href="#control" id="open-loop"><span class="nav-long">Control</span><span class="nav-short">Ctrl</span></a>
     </nav>
   </header>
 
@@ -108,7 +106,7 @@
     <div class="modal-head">
       <h2>Control</h2>
       <div class="modal-head-actions">
-        <button type="button" id="open-cheat">Cheat sheet</button>
+        <button type="button" id="open-cheat"><span class="nav-long">Cheat sheet</span><span class="nav-short">Cheats</span></button>
       </div>
     </div>
     <section class="log-block">
@@ -131,7 +129,7 @@
       <div class="send-row">
         <input id="one-command" placeholder="gather ore_vein 20" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">
         <button type="button" id="send-one">Send</button>
-        <button type="button" id="open-cheat-send">Cheat sheet</button>
+        <button type="button" id="open-cheat-send"><span class="nav-long">Cheat sheet</span><span class="nav-short">Cheats</span></button>
       </div>
     </section>
     <section>
