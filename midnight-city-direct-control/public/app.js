@@ -1281,7 +1281,7 @@ function actionForCommand(line) {
   }
   if (cmd === "attack") {
     if (args.length < 2 || args.length > 3 || (args[1] !== "melee" && args[1] !== "ranged")) {
-      throw new Error("attack <enemyId> <melee|ranged> [hits]");
+      throw new Error("attack <species|enemyId> <melee|ranged> [hits]");
     }
     const action = { kind: "attack", enemyId: args[0], style: args[1] };
     if (args[2]) action.hits = positiveInt(args[2], "hits", 100);
@@ -1439,9 +1439,9 @@ const COMMAND_SHEET = [
   },
   {
     group: "Fight",
-    note: "Use a live spawn id, not the species name. A number after melee or ranged is how many hits to send.",
+    note: "attack lizard_fern melee 20 hunts that species: closest spawn first, next closest after a kill, until the hits are done.",
     items: [
-      { word: "attack", args: "<enemyId> <melee|ranged> [hits]" },
+      { word: "attack", args: "<species|enemyId> <melee|ranged> [hits]" },
     ],
   },
   {
@@ -1592,8 +1592,14 @@ function attackStyle(enemy) {
   return enemy.rangedFailureReason == null && enemy.meleeFailureReason ? "ranged" : "melee";
 }
 
+function speciesKey(id) {
+  const raw = String(id || "");
+  const match = raw.match(/^(.+)_\d+_\d+$/);
+  return match ? match[1] : raw;
+}
+
 function attackFill(enemy, hits = 20) {
-  return `attack ${enemy.id} ${attackStyle(enemy)} ${hits}`;
+  return `attack ${speciesKey(enemy.id)} ${attackStyle(enemy)} ${hits}`;
 }
 
 function isSpeciesTemplate(id, ids) {
@@ -1659,7 +1665,15 @@ function liveEnemiesCheatHtml() {
     }</p></div>`;
   }
   const rows = live.slice().sort((a, b) => enemyDist(a, lastAgent) - enemyDist(b, lastAgent) || a.requiredLevel - b.requiredLevel);
-  return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${live.length} live spawn${live.length === 1 ? "" : "s"}. Tap to fill attack with 20 hits. Change the number before Send.</p><div class="cheat-list">${rows
+  const seen = new Set();
+  const unique = [];
+  for (const enemy of rows) {
+    const species = speciesKey(enemy.id);
+    if (seen.has(species)) continue;
+    seen.add(species);
+    unique.push(enemy);
+  }
+  return `<div class="cheat-group" id="cheat-fight-now"><h3>Fight now</h3><p class="hint">${live.length} live spawn${live.length === 1 ? "" : "s"}. Tap a species to hunt the closest one for 20 hits, then the next after it dies.</p><div class="cheat-list">${unique
     .map(enemyButton)
     .join("")}</div></div>`;
 }
@@ -1688,7 +1702,7 @@ function enemiesCheatHtml() {
       .map(enemyButton)
       .join("")}</div>`;
   });
-  return `${liveEnemiesCheatHtml()}<div class="cheat-group" id="cheat-enemies"><h3>Enemy map</h3><p class="hint">${shown} spawn tiles. Attack needs the live id from Fight now. A number after melee or ranged is hit count.</p>${blocks.join("")}</div>`;
+  return `${liveEnemiesCheatHtml()}<div class="cheat-group" id="cheat-enemies"><h3>Enemy map</h3><p class="hint">${shown} spawn tiles. Tap a species to hunt it. A number after melee or ranged is total hits across kills.</p>${blocks.join("")}</div>`;
 }
 
 function merchantsCheatHtml() {
@@ -1741,7 +1755,8 @@ function openCheatSheet() {
 function normalizeEnemy(raw, live) {
   const id = raw.id || raw.enemyId;
   const hit = live?.get(id) || {};
-  const pos = hit.approachPosition || hit.position || raw.position || {};
+  const approach = hit.approachPosition || raw.approachPosition || null;
+  const pos = approach || hit.position || raw.position || {};
   return {
     id,
     name: raw.name || pretty(id),
@@ -1751,8 +1766,9 @@ function normalizeEnemy(raw, live) {
     y: pos.y,
     spaceId: pos.spaceId,
     health: hit.health ?? raw.maxHealth ?? raw.health,
-    meleeFailureReason: hit.meleeFailureReason,
-    rangedFailureReason: hit.rangedFailureReason,
+    meleeFailureReason: hit.meleeFailureReason ?? raw.meleeFailureReason,
+    rangedFailureReason: hit.rangedFailureReason ?? raw.rangedFailureReason,
+    approachPosition: approach && approach.x != null ? approach : null,
   };
 }
 
@@ -2078,14 +2094,17 @@ function filterCommandSuggestions(query) {
     const pool = (liveWorld.liveEnemies.length ? liveWorld.liveEnemies : liveWorld.enemies.filter((enemy) => !isSpeciesTemplate(enemy.id, catalogIds)))
       .slice()
       .sort((a, b) => enemyDist(a, lastAgent) - enemyDist(b, lastAgent) || a.requiredLevel - b.requiredLevel);
+    const seenSpecies = new Set();
     for (const enemy of pool) {
-      if (!blobMatches(`${enemy.id} ${enemy.name} ${enemy.areaId} ${enemy.spaceId || ""} ${enemy.requiredLevel}`, nameRest)) {
-        continue;
-      }
+      const species = speciesKey(enemy.id);
+      const blob = `${species} ${enemy.id} ${enemy.name} ${enemy.areaId} ${enemy.spaceId || ""} ${enemy.requiredLevel}`;
+      if (!blobMatches(blob, nameRest)) continue;
+      if (seenSpecies.has(species) && nameRest && !enemy.id.toLowerCase().startsWith(nameRest.toLowerCase())) continue;
+      seenSpecies.add(species);
       const preferred = attackStyle(enemy);
       const styles = style ? [style] : [preferred, preferred === "melee" ? "ranged" : "melee"];
       const hits = hitsTok || "20";
-      for (const next of styles) add(`attack ${enemy.id} ${next} ${hits}`, enemyHint(enemy));
+      for (const next of styles) add(`attack ${species} ${next} ${hits}`, `${enemy.name} · closest ${enemyHint(enemy)}`);
     }
   }
 
@@ -2593,8 +2612,10 @@ function requestStop() {
   persistControlState();
 }
 
-async function ensureLiveEnemies() {
-  if (Date.now() - (liveWorld.liveAt || 0) < 5000 && liveWorld.liveEnemies.length) return liveWorld.liveEnemies;
+async function ensureLiveEnemies(opts = {}) {
+  if (!opts.force && Date.now() - (liveWorld.liveAt || 0) < 5000 && liveWorld.liveEnemies.length) {
+    return liveWorld.liveEnemies;
+  }
   const agentId = keys().agentId;
   if (!readProgression || !agentId) return liveWorld.liveEnemies;
   try {
@@ -2613,34 +2634,76 @@ function describeLiveEnemy(enemy) {
   return `${enemy.id} ${attackStyle(enemy)} · ${enemyHint(enemy)}`;
 }
 
-async function resolveEnemyId(raw, agent) {
-  const want = String(raw || "").trim();
-  if (!want) throw new Error("attack needs an enemy id");
-  const live = await ensureLiveEnemies();
-  const lower = want.toLowerCase();
-  const exact = live.find((enemy) => enemy.id === want || enemy.id.toLowerCase() === lower);
-  if (exact) return exact.id;
-  const named = live.filter(
-    (enemy) =>
-      enemy.id.toLowerCase() === lower ||
-      enemy.id.toLowerCase().startsWith(`${lower}_`) ||
-      (enemy.name || "").toLowerCase() === lower ||
-      (enemy.name || "").toLowerCase().replaceAll(" ", "_") === lower,
-  );
-  if (named.length) {
-    named.sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent));
-    return named[0].id;
-  }
-  const nearby = live
+function normalizeHunt(raw) {
+  return String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replaceAll(/\s+/g, "_");
+}
+
+function enemyMatchesHunt(enemy, raw) {
+  const hunt = normalizeHunt(raw);
+  if (!hunt) return false;
+  const id = String(enemy.id || "").toLowerCase();
+  const nameKey = String(enemy.name || "")
+    .toLowerCase()
+    .replaceAll(/\s+/g, "_");
+  if (id === hunt || nameKey === hunt) return true;
+  if (speciesKey(id) === hunt) return true;
+  if (id.startsWith(`${hunt}_`)) return true;
+  return false;
+}
+
+function huntReach(enemy, style) {
+  const reason = style === "ranged" ? enemy.rangedFailureReason : enemy.meleeFailureReason;
+  if (reason == null) return "attack";
+  const text = String(reason);
+  if (enemy.approachPosition && /move within|too far|out of range/i.test(text)) return "move";
+  return "blocked";
+}
+
+function pickClosestHunt(live, raw, agent, skip, style) {
+  const rows = (live || []).filter((enemy) => enemy.id && !skip?.has(enemy.id) && enemyMatchesHunt(enemy, raw));
+  rows.sort((a, b) => {
+    const dist = enemyDist(a, agent) - enemyDist(b, agent);
+    if (dist) return dist;
+    const reachA = huntReach(a, style) === "attack" ? 0 : 1;
+    const reachB = huntReach(b, style) === "attack" ? 0 : 1;
+    return reachA - reachB;
+  });
+  return rows[0] || null;
+}
+
+function sameTile(agent, dest) {
+  const pos = agent?.position || {};
+  return dest && pos.spaceId === dest.spaceId && pos.x === dest.x && pos.y === dest.y;
+}
+
+async function walkTo(agentId, dest) {
+  if (!dest || dest.x == null || dest.y == null) return false;
+  const before = lastAgent || (await readAgent(agentId));
+  if (sameTile(before, dest)) return true;
+  before._eventIds = await eventIdsNow();
+  const payload = {
+    kind: "move_to",
+    destination: { spaceId: dest.spaceId, x: dest.x, y: dest.y },
+  };
+  logLoop(`Walking to ${dest.spaceId || "tile"} (${dest.x}, ${dest.y}).`);
+  logLoop(`From ${whereText(before)}. Payload ${JSON.stringify(payload)}`);
+  await postAction(session, payload);
+  const watched = await waitForWorldChange(agentId, before, payload);
+  return Boolean(watched?.ok);
+}
+
+function huntMissMessage(raw, live, agent) {
+  const nearby = (live || [])
     .slice()
     .sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent))
     .slice(0, 3)
     .map(describeLiveEnemy);
-  throw new Error(
-    nearby.length
-      ? `${want} is not a live spawn. Fight now: ${nearby.join("; ")}.`
-      : `${want} is not a live spawn, and no enemy is up for Grog right now.`,
-  );
+  return nearby.length
+    ? `No live ${raw}. Fight now: ${nearby.join("; ")}.`
+    : `No live ${raw}, and no enemy is up for Grog right now.`;
 }
 
 async function executeAction(action, label, command, opts = {}) {
@@ -2662,13 +2725,7 @@ async function executeAction(action, label, command, opts = {}) {
   if (!ready) return { result: null, ok: false };
   lastAgent = ready;
   setRunLabel();
-  if (next.kind === "attack") {
-    const resolved = await resolveEnemyId(next.enemyId, ready);
-    if (resolved !== next.enemyId) {
-      logLoop(`Using live spawn ${resolved} (from ${next.enemyId}).`);
-      next = { ...next, enemyId: resolved };
-    }
-  }
+  const huntQuery = next.kind === "attack" ? next.enemyId : "";
   const pulls = next.kind === "gather" ? next.pulls || 1 : next.kind === "attack" ? next.hits || 1 : 1;
   const payload = { ...next };
   delete payload.pulls;
@@ -2686,6 +2743,7 @@ async function executeAction(action, label, command, opts = {}) {
   let travelRetries = 0;
   let pullRetries = 0;
   let got = 0;
+  const skipHunt = new Set();
   for (let i = 0; i < pulls; i++) {
     if (stopping) {
       logLoop("Stopped.");
@@ -2697,12 +2755,52 @@ async function executeAction(action, label, command, opts = {}) {
       lastAgent = snapshot;
     }
     if (i === 0) logLoop(`${label}: ${command}`);
+    if (payload.kind === "attack") {
+      const live = await ensureLiveEnemies({ force: true });
+      const target = pickClosestHunt(live, huntQuery, snapshot, skipHunt, payload.style);
+      if (!target) {
+        const miss = huntMissMessage(huntQuery, live, snapshot);
+        if (!got) {
+          logLoop(miss, "error");
+          return { result, ok: false, got, pulls };
+        }
+        logLoop(`No more ${huntQuery} after ${got}/${pulls} hits. ${miss}`, "error");
+        return { result, ok: true, partial: true, got, pulls };
+      }
+      if (target.id !== payload.enemyId) {
+        logLoop(`Closest ${huntQuery}: ${describeLiveEnemy(target)}.`);
+      }
+      payload.enemyId = target.id;
+      const reach = huntReach(target, payload.style);
+      if (reach === "move") {
+        const dest = target.approachPosition || { spaceId: target.spaceId, x: target.x, y: target.y };
+        if (sameTile(snapshot, dest)) {
+          skipHunt.add(target.id);
+          logLoop(`${target.id} is still out of ${payload.style} range. Trying another ${huntQuery}.`, "error");
+          i -= 1;
+          continue;
+        }
+        const walked = await walkTo(agentId, dest);
+        if (!walked) {
+          skipHunt.add(target.id);
+          logLoop(`Could not reach ${target.id}. Trying another ${huntQuery}.`, "error");
+        }
+        i -= 1;
+        continue;
+      }
+      if (reach === "blocked") {
+        skipHunt.add(target.id);
+        logLoop(`${target.id} cannot be hit (${payload.style}). Trying another ${huntQuery}.`, "error");
+        i -= 1;
+        continue;
+      }
+    }
     snapshot._eventIds = await eventIdsNow();
     if (payload.kind === "gather" && pulls > 1) {
       logLoop(`Gather ${i + 1}/${pulls}: ${payload.sourceId} (${got} in bag this step)`);
     }
-    if (payload.kind === "attack" && pulls > 1) {
-      logLoop(`Hit ${i + 1}/${pulls}: ${payload.enemyId} ${payload.style}`);
+    if (payload.kind === "attack") {
+      logLoop(`Hit ${got + 1}/${pulls}: ${payload.enemyId} ${payload.style}`);
     }
     logLoop(`From ${whereText(snapshot)}. Payload ${JSON.stringify(payload)}`);
     result = await postAction(session, payload);
@@ -2713,8 +2811,7 @@ async function executeAction(action, label, command, opts = {}) {
       pullRetries = 0;
       got += 1;
       if (payload.kind === "attack" && watched.defeated) {
-        logLoop(`Enemy down after ${got} hit${got === 1 ? "" : "s"}.`, "ok");
-        return { result, ok: true, got, pulls, defeated: true };
+        logLoop(`Down ${payload.enemyId}. ${Math.max(0, pulls - got)} hit${pulls - got === 1 ? "" : "s"} left.`, "ok");
       }
       continue;
     }
@@ -2751,7 +2848,13 @@ async function executeAction(action, label, command, opts = {}) {
       return { result, ok: got === pulls, partial: got > 0 && got < pulls, got, pulls };
     }
     if (payload.kind === "attack") {
-      logLoop(`Attack finished with ${got}/${pulls} hits on ${payload.enemyId}.`, got > 0 ? "ok" : "error");
+      skipHunt.add(payload.enemyId);
+      if (i + 1 < pulls) {
+        logLoop(`Missed ${payload.enemyId}. Switching ${huntQuery} ${got}/${pulls}.`, "error");
+        travelRetries = 0;
+        continue;
+      }
+      logLoop(`Attack finished with ${got}/${pulls} hits on ${huntQuery}.`, got > 0 ? "ok" : "error");
       return { result, ok: got > 0, partial: got > 0 && got < pulls, got, pulls };
     }
     return { result, ok: false, got, pulls };
@@ -2761,7 +2864,7 @@ async function executeAction(action, label, command, opts = {}) {
     return { result, ok: false, partial: got > 0, got, pulls };
   }
   if (payload.kind === "attack" && got !== pulls) {
-    logLoop(`Attack finished with ${got}/${pulls} hits on ${payload.enemyId}.`, got > 0 ? "ok" : "error");
+    logLoop(`Attack finished with ${got}/${pulls} hits on ${huntQuery}.`, got > 0 ? "ok" : "error");
     return { result, ok: got > 0, partial: got > 0, got, pulls };
   }
   return { result, ok: true, got, pulls };
