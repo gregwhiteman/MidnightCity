@@ -1339,6 +1339,10 @@ function actionForCommand(line) {
   if (cmd === "eat") return { kind: "eat" };
   if (cmd === "eat-well") return { kind: "eat_well" };
   if (cmd === "heal") return { kind: "heal" };
+  if (cmd === "deliver-quest") {
+    if (args.length !== 1) throw new Error("deliver-quest <questId>");
+    return { kind: "deliver_quest", questId: args[0] };
+  }
   if (cmd === "work" || cmd === "perform-job") return { kind: "perform_job" };
   if (cmd === "stop-work" || cmd === "stop-job") return { kind: "stop_job" };
   if (cmd === "exit-building") return { kind: "exit_building" };
@@ -1550,6 +1554,13 @@ const COMMAND_SHEET = [
     note: "attack lizard_fern melee 20 hunts that species. attack lv5 melee 10 hunts any required-level 5 enemy until 10 hits land.",
     items: [
       { word: "attack", args: "<species|enemyId|lvN> <melee|ranged> [hits]" },
+    ],
+  },
+  {
+    group: "Contracts",
+    note: "Skill-ready quests need the item in the bag and Grog in the quest area. Turn in with deliver-quest.",
+    items: [
+      { word: "deliver-quest", args: "<questId>" },
     ],
   },
   {
@@ -2507,6 +2518,10 @@ async function recentActionOutcome(beforeIds, action) {
           };
         }
       }
+      if (action?.kind === "deliver_quest" && payload.kind === "quest_completed") {
+        if (action.questId && payload.questId && payload.questId !== action.questId) continue;
+        return { ok: true, message: `Quest completed: ${payload.questId || action.questId}.` };
+      }
     }
   } catch {
     /* public agent poll still covers bag and movement */
@@ -2628,7 +2643,7 @@ async function waitForWorldChange(agentId, before, action) {
     const elapsed = now - started;
     const agent = await readAgent(agentId);
     lastAgent = agent;
-    if (action?.kind === "trade" || action?.kind === "attack") {
+    if (action?.kind === "trade" || action?.kind === "attack" || action?.kind === "deliver_quest") {
       const outcome = await recentActionOutcome(beforeIds, action);
       if (outcome) {
         logLoop(outcome.message, outcome.ok ? "ok" : "error");
