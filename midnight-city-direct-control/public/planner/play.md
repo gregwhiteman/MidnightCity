@@ -8,6 +8,6 @@ The Goal field is the only goal. Ignore older chat plans. Do not add a skill the
 
 The system message lists the only allowed crafts and attacks for this Goal. Emit one command (or a short pair) for each Goal skill. Do not emit the current location as a command. `attack` already walks.
 
-Keep health and hunger interrupts as the owner set them. Copy exact stall names from the snapshot. One world action per command.
+Keep health and hunger interrupts as the owner set them. Apply after loop never changes them. Copy exact stall names from the snapshot. One world action per command.
 
 Reply with JSON only: `{"commands":["..."],"reason":"name the Goal skills"}`

@@ -165,9 +165,13 @@ const DEFAULT_LOOP = {
   ],
   interrupts: [
     { stat: "hunger", op: ">", value: 50, command: "eat-well" },
-    { stat: "health", op: "<", value: 80, command: "heal" },
+    { stat: "health", op: "<", value: 90, command: "heal" },
   ],
 };
+const SAFETY_INTERRUPTS = [
+  { stat: "hunger", op: ">", value: 50, command: "eat-well" },
+  { stat: "health", op: "<", value: 90, command: "heal" },
+];
 const INTERRUPT_STATS = [
   { id: "hunger", label: "hunger" },
   { id: "health", label: "health %" },
@@ -345,6 +349,40 @@ function addInterrupt(row) {
   rows.push(row ?? { stat: "hunger", op: ">", value: 50, command: "eat-well" });
   renderInterrupts(rows);
   saveStore({ loop: currentLoop() });
+}
+
+function isEatCommand(command) {
+  return /^(eat|eat-well)\b/i.test(String(command || ""));
+}
+
+function isHealCommand(command) {
+  return /^(heal|use-item)\b/i.test(String(command || ""));
+}
+
+function ensureSafetyInterrupts() {
+  const rows = readInterrupts();
+  let changed = false;
+  const hunger = rows.find((row) => row.stat === "hunger" && isEatCommand(row.command));
+  if (!hunger) {
+    rows.unshift({ ...SAFETY_INTERRUPTS[0] });
+    changed = true;
+  } else if ((hunger.op === ">" || hunger.op === ">=") && hunger.value > 50) {
+    hunger.value = 50;
+    changed = true;
+  }
+  const health = rows.find((row) => row.stat === "health" && isHealCommand(row.command));
+  if (!health) {
+    rows.push({ ...SAFETY_INTERRUPTS[1] });
+    changed = true;
+  } else if ((health.op === "<" || health.op === "<=") && health.value < 90) {
+    health.value = 90;
+    changed = true;
+  }
+  if (changed) {
+    renderInterrupts(rows);
+    saveStore({ loop: currentLoop() });
+  }
+  return rows;
 }
 
 function interruptId(row) {
@@ -553,6 +591,21 @@ async function honorInterrupts(agentId) {
   } finally {
     inInterrupt = false;
   }
+}
+
+function watchInterrupts(onDue) {
+  const timer = setInterval(() => {
+    if (!commandInFlight() || stopping || inInterrupt) return;
+    const agentId = keys().agentId;
+    if (!agentId) return;
+    readAgent(agentId)
+      .then((agent) => {
+        lastAgent = agent;
+        if (!inInterrupt && dueInterrupts(agent).length) onDue();
+      })
+      .catch(() => {});
+  }, 2000);
+  return () => clearInterval(timer);
 }
 
 function addStep(step) {
@@ -1157,6 +1210,9 @@ async function refreshState() {
     if (fileWarn) fileWarn.hidden = true;
     renderNow(agent);
     setRunLabel();
+    if (commandInFlight() && !inInterrupt && dueInterrupts(agent).length) {
+      await honorInterrupts(keys().agentId);
+    }
   } catch (error) {
     stateError.hidden = false;
     let message = error.message;
@@ -3385,28 +3441,48 @@ function chatErrorText(status, raw) {
   return `Local model HTTP ${status}: ${detail}`;
 }
 
-async function postLocalModel(messages, { jsonMode } = {}) {
+async function postLocalModel(messages, { jsonMode, signal } = {}) {
   const planner = readPlanner();
   const url = plannerChatUrl(planner.url);
   const model = planner.model || "gemma3";
   const body = { model, temperature: jsonMode ? 0.2 : 0.4, messages };
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120000),
-  });
-  const raw = await response.text();
-  if (!response.ok) throw new Error(chatErrorText(response.status, raw));
-  let payload = {};
-  try {
-    payload = JSON.parse(raw);
-  } catch {
-    throw new Error("Local model did not return JSON.");
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort("timeout"), 120000);
+  const onAbort = () => ac.abort(signal?.reason || "interrupt");
+  if (signal) {
+    if (signal.aborted) ac.abort(signal.reason || "interrupt");
+    else signal.addEventListener("abort", onAbort, { once: true });
   }
-  const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
-  if (!String(text).trim()) throw new Error("Local model returned an empty reply.");
-  return { model, text };
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ac.signal,
+    });
+    const raw = await response.text();
+    if (!response.ok) throw new Error(chatErrorText(response.status, raw));
+    let payload = {};
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      throw new Error("Local model did not return JSON.");
+    }
+    const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
+    if (!String(text).trim()) throw new Error("Local model returned an empty reply.");
+    return { model, text };
+  } catch (error) {
+    if (signal?.aborted) {
+      const err = new Error("interrupt");
+      err.code = "interrupt";
+      throw err;
+    }
+    if (ac.signal.aborted) throw new Error("Local model timed out.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 function renderAfterSteps(commands, reason) {
@@ -3747,17 +3823,43 @@ async function askLocalModel(opts = {}) {
     lastError: lastError || "",
   });
   logLoop(`Before: ${before.length ? before.join(" → ") : "(empty)"}`);
-  const { text } = await postLocalModel(
-    [
-      {
-        role: "system",
-        content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit move-area, travel, status, or the current location. attack already walks to the enemy. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
-      },
-      ...chatHistory,
-      { role: "user", content: userPacket },
-    ],
-    { jsonMode: true },
-  );
+  logLoop(`Interrupts stay: ${interrupts.join("; ") || "(none)"}`);
+  const messages = [
+    {
+      role: "system",
+      content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit move-area, travel, status, or the current location. Do not change health or hunger interrupts. attack already walks to the enemy. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
+    },
+    ...chatHistory,
+    { role: "user", content: userPacket },
+  ];
+  let text = "";
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (opts.fromLoop && stopping) return [];
+    if (commandInFlight()) await honorInterrupts(keys().agentId);
+    const ac = new AbortController();
+    let paused = false;
+    const stopWatch = commandInFlight()
+      ? watchInterrupts(() => {
+          paused = true;
+          ac.abort();
+        })
+      : () => {};
+    try {
+      const result = await postLocalModel(messages, { jsonMode: true, signal: ac.signal });
+      text = result.text;
+      break;
+    } catch (error) {
+      if ((paused || error.code === "interrupt") && attempt < 5) {
+        logLoop("Paused the model so Grog can eat or heal, then asking again.");
+        await honorInterrupts(keys().agentId);
+        continue;
+      }
+      throw error;
+    } finally {
+      stopWatch();
+    }
+  }
+  if (!text) throw new Error("Local model returned no valid commands. Before loop kept.");
   const parsed = parsePlannerCommands(text);
   const filtered = filterPlannerForGoal(parsed.commands || [], parsed.reason || "", goal, before);
   if (filtered.dropped.length) logLoop(`Dropped off-goal: ${filtered.dropped.join(" → ")}`);
@@ -3776,7 +3878,11 @@ async function askLocalModel(opts = {}) {
   if (planner.apply) {
     renderSteps(next.map((command) => ({ command })));
     stepIndex = 0;
-    logLoop("Apply after loop is on. Before loop replaced.", "ok");
+    ensureSafetyInterrupts();
+    logLoop(
+      `Apply after loop is on. Before loop replaced. Interrupts kept: ${readInterrupts().map(describeInterrupt).join("; ")}`,
+      "ok",
+    );
   } else {
     logLoop("Apply after loop is off. Before loop unchanged. Use Copy after into before to switch.", "ok");
   }
@@ -3792,7 +3898,8 @@ async function runLoop() {
   lastError = null;
   persistControlState();
   setRunLabel();
-  logLoop("Loop started.", "ok");
+  ensureSafetyInterrupts();
+  logLoop(`Loop started. Interrupts: ${readInterrupts().map(describeInterrupt).join("; ")}`, "ok");
   try {
     logLoop("Taking control…");
     await ensureSession();
@@ -4061,6 +4168,7 @@ document.getElementById("start").onclick = () => {
     logLoop(`Start ignored: ${busyReason()}.`, "error");
     return;
   }
+  ensureSafetyInterrupts();
   const loop = currentLoop();
   const commands = loop.steps.filter((step) => commandText(step).trim());
   if (!commands.length && !(loop.planner?.enabled && loop.goal)) {
@@ -4276,6 +4384,7 @@ if (!window.MCITY) {
   renderInterrupts(
     Object.prototype.hasOwnProperty.call(loop, "interrupts") ? loop.interrupts : DEFAULT_LOOP.interrupts,
   );
+  ensureSafetyInterrupts();
   fillPlanner(loop);
   showDirectory(keys().agentId);
   document.getElementById("wear-all").onclick = () => {
