@@ -100,6 +100,8 @@ const plannerModelEl = document.getElementById("planner-model");
 const plannerApplyEl = document.getElementById("planner-apply");
 const plannerDiffEl = document.getElementById("planner-diff");
 const afterStepsEl = document.getElementById("after-steps");
+const modelChatEl = document.getElementById("model-chat");
+const modelChatInput = document.getElementById("model-chat-input");
 const loopMsg = document.getElementById("loop-msg");
 const loopLog = document.getElementById("loop-log");
 const connectMsg = document.getElementById("connect-msg");
@@ -187,6 +189,7 @@ let lastError = null;
 let lastAgent = null;
 let lastAfterCommands = [];
 let lastAfterReason = "";
+let plannerChat = [];
 let plannerDocsCache = null;
 let drag = null;
 const paintImages = Object.create(null);
@@ -313,6 +316,7 @@ function readPlanner() {
     model: String(plannerModelEl?.value || "").trim() || "gemma3",
     after: lastAfterCommands,
     reason: lastAfterReason,
+    chat: plannerChat.slice(-40),
   };
 }
 
@@ -325,7 +329,9 @@ function fillPlanner(loop) {
   if (plannerModelEl) plannerModelEl.value = planner.model || "gemma3";
   lastAfterCommands = Array.isArray(planner.after) ? planner.after : [];
   lastAfterReason = planner.reason || "";
+  plannerChat = Array.isArray(planner.chat) ? planner.chat : [];
   renderAfterSteps(lastAfterCommands, lastAfterReason);
+  renderModelChat();
 }
 
 function addInterrupt(row) {
@@ -3339,6 +3345,64 @@ function plannerChatUrl(base) {
   return `${raw}/v1/chat/completions`;
 }
 
+function renderModelChat() {
+  if (!modelChatEl) return;
+  modelChatEl.replaceChildren();
+  for (const row of plannerChat) {
+    const div = document.createElement("div");
+    div.className = `chat-msg ${row.kind || row.role || "assistant"}`;
+    const who = document.createElement("span");
+    who.className = "who";
+    who.textContent = row.kind === "plan" ? "Plan" : row.role === "user" ? "You" : "Model";
+    const body = document.createElement("div");
+    body.textContent = row.content || "";
+    div.append(who, body);
+    modelChatEl.appendChild(div);
+  }
+  modelChatEl.scrollTop = modelChatEl.scrollHeight;
+}
+
+function pushPlannerChat(row) {
+  plannerChat.push(row);
+  if (plannerChat.length > 40) plannerChat = plannerChat.slice(-40);
+  renderModelChat();
+}
+
+function chatErrorText(status, raw) {
+  let detail = String(raw || "").slice(0, 400);
+  try {
+    const parsed = JSON.parse(raw);
+    detail = parsed.error?.message || parsed.message || detail;
+  } catch {
+    /* keep slice */
+  }
+  return `Local model HTTP ${status}: ${detail}`;
+}
+
+async function postLocalModel(messages, { jsonMode } = {}) {
+  const planner = readPlanner();
+  const url = plannerChatUrl(planner.url);
+  const model = planner.model || "gemma3";
+  const body = { model, temperature: jsonMode ? 0.2 : 0.4, messages };
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120000),
+  });
+  const raw = await response.text();
+  if (!response.ok) throw new Error(chatErrorText(response.status, raw));
+  let payload = {};
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new Error("Local model did not return JSON.");
+  }
+  const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
+  if (!String(text).trim()) throw new Error("Local model returned an empty reply.");
+  return { model, text };
+}
+
 function renderAfterSteps(commands, reason) {
   if (afterStepsEl) {
     afterStepsEl.replaceChildren();
@@ -3528,7 +3592,6 @@ async function askLocalModel(opts = {}) {
   const planner = loop.planner || readPlanner();
   if (stopping) return [];
   if (!goal) throw new Error("Write a Goal above the loop first.");
-  const url = plannerChatUrl(planner.url);
   const model = planner.model || "gemma3";
   const agent = lastAgent || FALLBACK_AGENT;
   await ensureLiveEnemies({ force: true }).catch(() => []);
@@ -3545,51 +3608,41 @@ async function askLocalModel(opts = {}) {
   const before = (loop.steps || []).map(commandText).filter((line) => line.trim());
   const interrupts = (loop.interrupts || []).map(describeInterrupt);
   const docs = await loadPlannerDocs();
-  const body = {
-    model,
-    temperature: 0.2,
-    messages: [
+  const chatHistory = plannerChat
+    .filter((row) => row.role === "user" || row.role === "assistant")
+    .slice(-8)
+    .map((row) => ({ role: row.role, content: row.content }));
+  const userPacket = JSON.stringify({
+    goal,
+    applyAfterLoop: Boolean(planner.apply),
+    beforeLoop: before,
+    interrupts,
+    world,
+    lastError: lastError || "",
+  });
+  logLoop(`Asking ${model}… Before: ${before.length ? before.join(" → ") : "(empty)"}`);
+  const { text } = await postLocalModel(
+    [
       {
         role: "system",
-        content: `${docs}\n\nReply with JSON only: {"commands":["eat","gather copper_drift 20"],"reason":"short why"}.`,
+        content: `${docs}\n\nHonor every skill named in the Goal in the same After loop. Reply with JSON only: {"commands":["status"],"reason":"short why"}.`,
       },
-      {
-        role: "user",
-        content: JSON.stringify({
-          goal,
-          applyAfterLoop: Boolean(planner.apply),
-          beforeLoop: before,
-          interrupts,
-          world,
-          lastError: lastError || "",
-        }),
-      },
+      ...chatHistory,
+      { role: "user", content: userPacket },
     ],
-  };
-  logLoop(`Asking ${model}… Before: ${before.length ? before.join(" → ") : "(empty)"}`);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120000),
-  });
-  const raw = await response.text();
-  if (!response.ok) {
-    throw new Error(`Local model HTTP ${response.status}: ${raw.slice(0, 180)}`);
-  }
-  let payload = {};
-  try {
-    payload = JSON.parse(raw);
-  } catch {
-    throw new Error("Local model did not return JSON.");
-  }
-  const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
+    { jsonMode: true },
+  );
   const parsed = parsePlannerCommands(text);
   const next = parsed.commands || [];
   if (!next.length) throw new Error("Local model returned no valid commands. Before loop kept.");
   lastAfterCommands = next;
   lastAfterReason = parsed.reason || "";
   renderAfterSteps(next, lastAfterReason);
+  pushPlannerChat({
+    role: "assistant",
+    kind: "plan",
+    content: `Goal: ${goal}\nBefore: ${before.length ? before.join(" → ") : "(empty)"}\nAfter: ${next.join(" → ")}\nReason: ${lastAfterReason || "(none)"}`,
+  });
   logLoop(`After: ${next.join(" → ")}${lastAfterReason ? ` · ${lastAfterReason}` : ""}`, "ok");
   if (planner.apply) {
     renderSteps(next.map((command) => ({ command })));
@@ -3997,6 +4050,58 @@ document.getElementById("use-after")?.addEventListener("click", () => {
   useAfterLoop();
   loopMsg.textContent = lastAfterCommands.length ? "After loop copied into Before." : "No after loop yet.";
   loopMsg.className = lastAfterCommands.length ? "ok" : "error";
+});
+async function sendModelChat(text) {
+  const question = String(text || "").trim();
+  if (!question) return;
+  const loop = currentLoop();
+  const agent = lastAgent || FALLBACK_AGENT;
+  const world = plannerWorldSnapshot(agent);
+  const before = (loop.steps || []).map(commandText).filter((line) => line.trim());
+  const docs = await loadPlannerDocs();
+  pushPlannerChat({ role: "user", kind: "user", content: question });
+  saveStore({ loop: currentLoop() });
+  const history = plannerChat
+    .filter((row) => row.role === "user" || row.role === "assistant")
+    .slice(-16)
+    .map((row) => ({ role: row.role === "user" ? "user" : "assistant", content: row.content }));
+  const { text: reply } = await postLocalModel([
+    {
+      role: "system",
+      content: `${docs}\n\nYou are chatting with Grog's owner. Explain the last After loop. This chat does not run City commands. Goal: ${loop.goal || "(none)"}. Before: ${before.join(" → ") || "(empty)"}. After: ${lastAfterCommands.join(" → ") || "(none)"}. Reason: ${lastAfterReason || "(none)"}. Live: ${JSON.stringify({
+        where: world.where,
+        health: world.health,
+        hunger: world.hunger,
+        skills: world.skills,
+        bag: (world.bag || []).slice(0, 20),
+      })}`,
+    },
+    ...history,
+  ]);
+  pushPlannerChat({ role: "assistant", kind: "assistant", content: reply });
+  saveStore({ loop: currentLoop() });
+  persistControlState();
+  logLoop("Chat reply received.", "ok");
+}
+
+document.getElementById("model-chat-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const question = modelChatInput?.value.trim() || "";
+  if (!question) return;
+  if (modelChatInput) modelChatInput.value = "";
+  try {
+    await sendModelChat(question);
+  } catch (error) {
+    pushPlannerChat({ role: "assistant", kind: "assistant", content: error.message });
+    logLoop(error.message, "error");
+    loopMsg.textContent = error.message;
+    loopMsg.className = "error";
+  }
+});
+document.getElementById("model-chat-clear")?.addEventListener("click", () => {
+  plannerChat = [];
+  renderModelChat();
+  saveStore({ loop: currentLoop() });
 });
 document.getElementById("ask-model")?.addEventListener("click", async () => {
   goControl();

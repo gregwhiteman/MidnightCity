@@ -790,6 +790,57 @@ dialog.control::backdrop {
   white-space: pre-wrap;
 }
 
+.model-chat {
+  max-height: 18rem;
+  overflow: auto;
+  margin: 0 0 0.55rem;
+  padding: 0.45rem;
+  border: 1px solid var(--line, #2a3144);
+  border-radius: 0.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.chat-msg {
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.4rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 1.05rem;
+}
+
+.chat-msg.user {
+  background: #1c2436;
+  align-self: flex-end;
+  max-width: 92%;
+}
+
+.chat-msg.assistant,
+.chat-msg.plan {
+  background: #121826;
+  align-self: flex-start;
+  max-width: 92%;
+}
+
+.chat-msg .who {
+  display: block;
+  font-size: 0.8rem;
+  opacity: 0.7;
+  margin-bottom: 0.2rem;
+}
+
+.chat-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.45rem;
+  margin: 0 0 1rem;
+}
+
+.chat-row input {
+  min-width: 0;
+}
+
 .control button {
   font-size: 1.47rem;
   padding: 0.65rem 1.1rem;
@@ -1401,6 +1452,10 @@ button.cheat-cmd span {
 
   .planner-fields button {
     width: 100%;
+  }
+
+  .chat-row {
+    grid-template-columns: 1fr;
   }
 
   .loop-actions button {

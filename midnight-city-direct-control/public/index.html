@@ -164,6 +164,14 @@
       <p class="loop-actions">
         <button type="button" id="use-after">Copy after into before</button>
       </p>
+      <h3>Model chat</h3>
+      <p class="hint">Ask why it chose the After loop. Same model, same Goal, Before, After, and live stats. Chat stays in this browser.</p>
+      <div id="model-chat" class="model-chat"></div>
+      <form id="model-chat-form" class="chat-row">
+        <input id="model-chat-input" placeholder="Why copper_drift and no woodcutting?" spellcheck="true" autocomplete="off">
+        <button type="submit">Send</button>
+        <button type="button" id="model-chat-clear">Clear chat</button>
+      </form>
       <h3>Interrupts</h3>
       <ol id="interrupts"></ol>
       <p class="loop-actions">
