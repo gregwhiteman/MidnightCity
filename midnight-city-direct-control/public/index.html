@@ -134,6 +134,23 @@
     </section>
     <section>
       <h2>Loop</h2>
+      <label>Goal
+        <textarea id="loop-goal" rows="2" placeholder="Raise smithing. Keep Grog fed and above 90 health." spellcheck="true"></textarea>
+      </label>
+      <label class="planner-check">
+        <input id="planner-enabled" type="checkbox">
+        After each cycle, ask the local model
+      </label>
+      <div class="planner-fields">
+        <label>Local model URL
+          <input id="planner-url" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" autocomplete="off">
+        </label>
+        <label>Model
+          <input id="planner-model" placeholder="gemma3" spellcheck="false" autocomplete="off">
+        </label>
+        <button type="button" id="ask-model">Ask model now</button>
+      </div>
+      <p class="hint">Ollama example: <code>ollama pull gemma3</code> then leave this page on the same computer. GitHub Pages on a phone cannot reach a model on your Mac.</p>
       <ol id="steps"></ol>
       <h3>Interrupts</h3>
       <ol id="interrupts"></ol>

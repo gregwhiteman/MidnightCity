@@ -727,9 +727,46 @@ dialog.control::backdrop {
 }
 
 .control input,
-.control select {
+.control select,
+.control textarea {
   font-size: 1.62rem;
   padding: 0.55rem 0.7rem;
+}
+
+.control textarea {
+  width: 100%;
+  min-height: 4.2rem;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.planner-check {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.45rem 0;
+}
+
+.planner-check input {
+  width: auto;
+  margin: 0;
+}
+
+.planner-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, 12rem) auto;
+  gap: 0.55rem;
+  align-items: end;
+  margin: 0 0 0.7rem;
+}
+
+.planner-fields label {
+  margin: 0;
+}
+
+.planner-fields button {
+  margin: 0;
+  min-height: 2.75rem;
 }
 
 .control button {
@@ -1330,6 +1367,19 @@ button.cheat-cmd span {
     width: 100%;
     min-width: 0;
     font-size: 0.9rem;
+  }
+
+  .control textarea {
+    font-size: 16px;
+    min-height: 4.5rem;
+  }
+
+  .planner-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .planner-fields button {
+    width: 100%;
   }
 
   .loop-actions button {

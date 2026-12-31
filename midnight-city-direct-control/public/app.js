@@ -93,6 +93,10 @@ const nameEl = document.getElementById("agent-name");
 const stateError = document.getElementById("state-error");
 const stepsEl = document.getElementById("steps");
 const interruptsEl = document.getElementById("interrupts");
+const loopGoalEl = document.getElementById("loop-goal");
+const plannerEnabledEl = document.getElementById("planner-enabled");
+const plannerUrlEl = document.getElementById("planner-url");
+const plannerModelEl = document.getElementById("planner-model");
 const loopMsg = document.getElementById("loop-msg");
 const loopLog = document.getElementById("loop-log");
 const connectMsg = document.getElementById("connect-msg");
@@ -287,7 +291,28 @@ function readInterrupts() {
 }
 
 function currentLoop() {
-  return { steps: readSteps(), interrupts: readInterrupts() };
+  return {
+    steps: readSteps(),
+    interrupts: readInterrupts(),
+    goal: String(loopGoalEl?.value || "").trim(),
+    planner: readPlanner(),
+  };
+}
+
+function readPlanner() {
+  return {
+    enabled: Boolean(plannerEnabledEl?.checked),
+    url: String(plannerUrlEl?.value || "").trim() || "http://127.0.0.1:11434/v1",
+    model: String(plannerModelEl?.value || "").trim() || "gemma3",
+  };
+}
+
+function fillPlanner(loop) {
+  if (loopGoalEl) loopGoalEl.value = loop?.goal || "";
+  const planner = loop?.planner || {};
+  if (plannerEnabledEl) plannerEnabledEl.checked = Boolean(planner.enabled);
+  if (plannerUrlEl) plannerUrlEl.value = planner.url || "http://127.0.0.1:11434/v1";
+  if (plannerModelEl) plannerModelEl.value = planner.model || "gemma3";
 }
 
 function addInterrupt(row) {
@@ -527,6 +552,7 @@ function persistControlState() {
     agentId,
     logs: logLines,
     craftQueue,
+    loop: currentLoop(),
     run: { running, stepIndex },
   });
 }
@@ -3291,6 +3317,141 @@ async function waitIdle(agentId) {
   }
 }
 
+function plannerChatUrl(base) {
+  const raw = String(base || "").trim().replace(/\/+$/, "");
+  if (!raw) return "http://127.0.0.1:11434/v1/chat/completions";
+  if (/\/chat\/completions$/i.test(raw)) return raw;
+  if (/\/v1$/i.test(raw)) return `${raw}/chat/completions`;
+  if (/\/api$/i.test(raw)) return `${raw.replace(/\/api$/i, "/v1")}/chat/completions`;
+  return `${raw}/v1/chat/completions`;
+}
+
+function plannerWorldSnapshot(agent) {
+  const inv = agent?.inventory || {};
+  const bag = Object.entries(inv)
+    .filter(([, qty]) => Number(qty) > 0)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 24)
+    .map(([id, qty]) => `${id} ${qty}`);
+  const skills = agent?.skills || {};
+  const skillBits = Object.entries(skills)
+    .map(([id, row]) => `${id} ${row?.level ?? "?"}`)
+    .slice(0, 24);
+  const vitals = agent?.vitals || {};
+  return {
+    where: whereText(agent),
+    health: `${vitals.health ?? "—"}/${vitals.maxHealth ?? "—"}`,
+    hunger: agent?.hunger?.value ?? "—",
+    load: agent?.load?.state || "",
+    skills: skillBits,
+    bag,
+  };
+}
+
+function parsePlannerCommands(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [];
+  let parsed = null;
+  const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const blob = fence ? fence[1] : raw;
+  const start = blob.indexOf("{");
+  const end = blob.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      parsed = JSON.parse(blob.slice(start, end + 1));
+    } catch {
+      parsed = null;
+    }
+  }
+  let lines = [];
+  if (Array.isArray(parsed?.commands)) lines = parsed.commands;
+  else if (typeof parsed?.commands === "string") lines = parsed.commands.split(/\n+/);
+  else {
+    lines = blob
+      .split(/\n+/)
+      .map((line) => line.replace(/^\s*[-*\d.]+\s*/, "").trim())
+      .filter(Boolean);
+  }
+  const out = [];
+  for (const line of lines) {
+    const command = String(line || "").trim();
+    if (!command || command.length > 200) continue;
+    try {
+      const action = actionForCommand(command);
+      if (!action || action.kind === "_status") {
+        out.push(command);
+        continue;
+      }
+      out.push(command);
+    } catch {
+      logLoop(`Model command skipped: ${command}`, "error");
+    }
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+async function askLocalModel(opts = {}) {
+  const loop = currentLoop();
+  const goal = loop.goal;
+  const planner = loop.planner || readPlanner();
+  if (stopping) return [];
+  if (!goal) throw new Error("Write a Goal above the loop first.");
+  const url = plannerChatUrl(planner.url);
+  const model = planner.model || "gemma3";
+  const agent = lastAgent || FALLBACK_AGENT;
+  const world = plannerWorldSnapshot(agent);
+  const commands = (loop.steps || []).map(commandText).filter((line) => line.trim());
+  const interrupts = (loop.interrupts || []).map(describeInterrupt);
+  const body = {
+    model,
+    temperature: 0.2,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You plan Midnight City Control loop commands for the agent Grog. Reply with JSON only: {\"commands\":[\"eat\",\"craft load_copper_dart 10\"]}. Use only Control commands. Keep 1 to 8 commands. Do not invent stall names. Interrupts stay as the owner set them. Prefer gather, craft, move-area, attack, trade, deliver-quest, eat, eat-well, heal, work, equip, unequip, use-item, sleep.",
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          goal,
+          currentCommands: commands,
+          interrupts,
+          world,
+          lastError: lastError || "",
+        }),
+      },
+    ],
+  };
+  logLoop(`Asking ${model} to fit the loop to the goal…`);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120000),
+  });
+  const raw = await response.text();
+  if (!response.ok) {
+    throw new Error(`Local model HTTP ${response.status}: ${raw.slice(0, 180)}`);
+  }
+  let payload = {};
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new Error("Local model did not return JSON.");
+  }
+  const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
+  const next = parsePlannerCommands(text);
+  if (!next.length) throw new Error("Local model returned no valid commands. Loop kept as it is.");
+  renderSteps(next.map((command) => ({ command })));
+  saveStore({ loop: currentLoop() });
+  stepIndex = 0;
+  persistControlState();
+  logLoop(`Model set ${next.length} loop command${next.length === 1 ? "" : "s"}: ${next.join("; ")}`, "ok");
+  return next;
+}
+
 async function runLoop() {
   const { agentId } = keys();
   running = true;
@@ -3307,8 +3468,17 @@ async function runLoop() {
       const agent = await waitIdle(agentId);
       if (!agent) break;
       lastAgent = agent;
-      const loop = currentLoop();
-      const steps = (loop.steps || []).filter((step) => commandText(step).trim());
+      let loop = currentLoop();
+      let steps = (loop.steps || []).filter((step) => commandText(step).trim());
+      if (!steps.length && loop.planner?.enabled && loop.goal) {
+        try {
+          await askLocalModel();
+          loop = currentLoop();
+          steps = (loop.steps || []).filter((step) => commandText(step).trim());
+        } catch (error) {
+          logLoop(`Model did not fill the loop: ${error.message}`, "error");
+        }
+      }
       if (!steps.length) {
         logLoop("No commands in the loop. Add one, then Save loop.");
         await sleep(4000);
@@ -3325,6 +3495,21 @@ async function runLoop() {
       }
       stepIndex += 1;
       persistControlState();
+      const after = (currentLoop().steps || []).filter((row) => commandText(row).trim());
+      const planner = currentLoop().planner;
+      if (
+        planner?.enabled &&
+        currentLoop().goal &&
+        after.length &&
+        stepIndex > 0 &&
+        stepIndex % after.length === 0
+      ) {
+        try {
+          await askLocalModel();
+        } catch (error) {
+          logLoop(`Model left the loop unchanged: ${error.message}`, "error");
+        }
+      }
       await sleep(2000);
     }
     logLoop(stopping ? "Loop stopped." : "Loop ended.");
@@ -3540,15 +3725,20 @@ document.getElementById("start").onclick = () => {
     logLoop(`Start ignored: ${busyReason()}.`, "error");
     return;
   }
-  const commands = currentLoop().steps.filter((step) => commandText(step).trim());
-  if (!commands.length) {
+  const loop = currentLoop();
+  const commands = loop.steps.filter((step) => commandText(step).trim());
+  if (!commands.length && !(loop.planner?.enabled && loop.goal)) {
     logLoop("Start ignored: add at least one command, then Save loop.", "error");
-    loopMsg.textContent = "Add a command before starting the loop.";
+    loopMsg.textContent = "Add a command before starting the loop, or write a Goal and tick the local model.";
     loopMsg.className = "error";
     return;
   }
-  saveStore({ loop: currentLoop() });
-  logLoop(`Saved ${commands.length} command${commands.length === 1 ? "" : "s"}.`);
+  saveStore({ loop });
+  logLoop(
+    commands.length
+      ? `Saved ${commands.length} command${commands.length === 1 ? "" : "s"}.`
+      : "Saved the goal. The local model will fill the first cycle.",
+  );
   runLoop();
 };
 
@@ -3637,6 +3827,27 @@ document.getElementById("save").onclick = () => {
   loopMsg.className = "ok";
 };
 
+function persistPlannerFields() {
+  saveStore({ loop: currentLoop() });
+}
+
+loopGoalEl?.addEventListener("change", persistPlannerFields);
+plannerEnabledEl?.addEventListener("change", persistPlannerFields);
+plannerUrlEl?.addEventListener("change", persistPlannerFields);
+plannerModelEl?.addEventListener("change", persistPlannerFields);
+document.getElementById("ask-model")?.addEventListener("click", async () => {
+  goControl();
+  try {
+    await askLocalModel();
+    loopMsg.textContent = "Local model updated the loop commands.";
+    loopMsg.className = "ok";
+  } catch (error) {
+    logLoop(error.message, "error");
+    loopMsg.textContent = error.message;
+    loopMsg.className = "error";
+  }
+});
+
 if (!window.MCITY) {
   stateError.hidden = false;
   stateError.textContent = "city.js did not load. Open index.html from the public folder so city.js and app.js sit next to it.";
@@ -3659,6 +3870,7 @@ if (!window.MCITY) {
   renderInterrupts(
     Object.prototype.hasOwnProperty.call(loop, "interrupts") ? loop.interrupts : DEFAULT_LOOP.interrupts,
   );
+  fillPlanner(loop);
   showDirectory(keys().agentId);
   document.getElementById("wear-all").onclick = () => {
     saveRemoved([]);
