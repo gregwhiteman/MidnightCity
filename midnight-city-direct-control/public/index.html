@@ -112,6 +112,7 @@
         <input id="listing-search" placeholder="Search item or trader" spellcheck="false" autocomplete="off">
         <select id="listing-receive">
           <option value="">Receive any</option>
+          <option value="crystal" selected>Crystal</option>
         </select>
         <select id="listing-pay">
           <option value="">Pay any</option>
@@ -121,6 +122,10 @@
           <option value="old">Oldest</option>
           <option value="price">Unit price</option>
         </select>
+        <label class="listings-can-fill">
+          <input id="listing-can-fill" type="checkbox" checked>
+          Can fill
+        </label>
       </form>
       <div id="listings-book"></div>
     </section>
@@ -228,10 +233,10 @@
     <div id="cheat-body"></div>
   </dialog>
   <a id="dir-link" hidden href="https://midnightcity.directory/"></a>
-  <script src="./items.js?v=28"></script>
-  <script src="./recipes.js?v=28"></script>
-  <script src="./city.js?v=28"></script>
-  <script src="./app.js?v=28"></script>
+  <script src="./items.js?v=29"></script>
+  <script src="./recipes.js?v=29"></script>
+  <script src="./city.js?v=29"></script>
+  <script src="./app.js?v=29"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js");

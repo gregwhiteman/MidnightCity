@@ -623,7 +623,7 @@ html[data-page="listings"] #page-inventory {
 }
 
 .listings-filter {
-  grid-template-columns: minmax(8rem, 1.4fr) minmax(7rem, 1fr) minmax(7rem, 1fr) 7.5rem;
+  grid-template-columns: minmax(8rem, 1.4fr) minmax(7rem, 1fr) minmax(7rem, 1fr) 7.5rem auto;
 }
 
 .listings-post label,
@@ -658,6 +658,21 @@ html[data-page="listings"] #page-inventory {
   align-items: center;
   gap: 0.45rem;
   color: var(--ink);
+}
+
+.listings-can-fill {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink);
+  white-space: nowrap;
+  padding-bottom: 0.35rem;
+}
+
+.listings-filter input[type="checkbox"],
+.listings-post input[type="checkbox"] {
+  width: auto;
+  min-width: auto;
 }
 
 .listing-relist-row {
@@ -1383,6 +1398,12 @@ button.cheat-cmd span {
 
   .listings-for {
     padding-bottom: 0;
+  }
+
+  .listings-filter input[type="checkbox"],
+  .listings-post input[type="checkbox"] {
+    width: auto;
+    min-width: auto;
   }
 
   .listings-filter input,

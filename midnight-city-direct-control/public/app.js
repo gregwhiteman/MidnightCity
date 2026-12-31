@@ -200,6 +200,7 @@ let processRates = [];
 const PROCESS_RATE_LIMIT = 24;
 const TICK_MS = 6000;
 let listingCache = { mine: [], book: [] };
+let listingReceivePicked = false;
 let relistJobs = [];
 let relistTimer = null;
 let relistBusy = false;
@@ -1223,6 +1224,7 @@ async function refreshState() {
     if (fileWarn) fileWarn.hidden = true;
     renderNow(agent);
     fillListingGiveSelect();
+    if (currentPage() === "listings") renderListingBook();
     setRunLabel();
     if (commandInFlight() && !inInterrupt && dueInterrupts(agent).length) {
       await honorInterrupts(keys().agentId);
@@ -2227,17 +2229,19 @@ function fillListingWantSelect() {
 function fillListingBookFilters(offers) {
   const receive = document.getElementById("listing-receive");
   const pay = document.getElementById("listing-pay");
-  const fill = (sel, key, blank) => {
+  const fill = (sel, key, blank, { fallback, keepChoice } = {}) => {
     if (!sel) return;
     const prev = sel.value;
-    const ids = [...new Set(offers.map((row) => row[key]).filter(Boolean))].sort((a, b) =>
-      itemName(a).localeCompare(itemName(b)),
-    );
+    const ids = [...new Set(offers.map((row) => row[key]).filter(Boolean))];
+    if (fallback && !ids.includes(fallback)) ids.push(fallback);
+    ids.sort((a, b) => itemName(a).localeCompare(itemName(b)));
     sel.replaceChildren(new Option(blank, ""));
     for (const id of ids) sel.append(new Option(itemName(id), id));
-    if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
+    const has = (value) => [...sel.options].some((opt) => opt.value === value);
+    if (fallback && !keepChoice && has(fallback)) sel.value = fallback;
+    else if (has(prev)) sel.value = prev;
   };
-  fill(receive, "giveItemId", "Receive any");
+  fill(receive, "giveItemId", "Receive any", { fallback: "crystal", keepChoice: listingReceivePicked });
   fill(pay, "wantItemId", "Pay any");
 }
 
@@ -2245,9 +2249,20 @@ function listingSearchText() {
   return String(document.getElementById("listing-search")?.value || "").trim().toLowerCase();
 }
 
+function canFillOffer(offer) {
+  const need = Number(offer.wantQuantity) || 0;
+  if (!offer.wantItemId || need <= 0) return false;
+  return Number(lastAgent?.inventory?.[offer.wantItemId] || 0) >= need;
+}
+
+function listingCanFillOnly() {
+  return Boolean(document.getElementById("listing-can-fill")?.checked);
+}
+
 function listingMatches(offer, query, receive, pay) {
   if (receive && offer.giveItemId !== receive) return false;
   if (pay && offer.wantItemId !== pay) return false;
+  if (listingCanFillOnly() && !canFillOffer(offer)) return false;
   if (!query) return true;
   const blob = [
     offer.giveItemId,
@@ -4614,9 +4629,13 @@ document.getElementById("listing-filter")?.addEventListener("submit", (event) =>
   loadListings();
 });
 document.getElementById("listing-search")?.addEventListener("input", () => renderListingBook());
-document.getElementById("listing-receive")?.addEventListener("change", () => renderListingBook());
+document.getElementById("listing-receive")?.addEventListener("change", () => {
+  listingReceivePicked = true;
+  renderListingBook();
+});
 document.getElementById("listing-pay")?.addEventListener("change", () => renderListingBook());
 document.getElementById("listing-sort")?.addEventListener("change", () => renderListingBook());
+document.getElementById("listing-can-fill")?.addEventListener("change", () => renderListingBook());
 document.getElementById("listing-want-filter")?.addEventListener("input", () => fillListingWantSelect());
 document.getElementById("listing-give-id")?.addEventListener("change", () => {
   const id = document.getElementById("listing-give-id")?.value;
