@@ -151,7 +151,19 @@
         <button type="button" id="ask-model">Ask model now</button>
       </div>
       <p class="hint">Ollama example: <code>ollama pull gemma3</code> then leave this page on the same computer. GitHub Pages on a phone cannot reach a model on your Mac.</p>
+      <h3>Before loop</h3>
+      <p class="hint">This is what Grog runs. The model does not change it unless Apply after loop is on.</p>
       <ol id="steps"></ol>
+      <h3>After loop</h3>
+      <label class="planner-check">
+        <input id="planner-apply" type="checkbox">
+        Apply after loop
+      </label>
+      <p id="planner-diff" class="hint">No model plan yet.</p>
+      <ol id="after-steps"></ol>
+      <p class="loop-actions">
+        <button type="button" id="use-after">Copy after into before</button>
+      </p>
       <h3>Interrupts</h3>
       <ol id="interrupts"></ol>
       <p class="loop-actions">

@@ -769,6 +769,27 @@ dialog.control::backdrop {
   min-height: 2.75rem;
 }
 
+#after-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.7rem;
+}
+
+#after-steps li {
+  padding: 0.45rem 0.6rem;
+  margin: 0 0 0.35rem;
+  border: 1px solid var(--line, #2a3144);
+  border-radius: 0.4rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.05rem;
+  word-break: break-word;
+}
+
+#planner-diff {
+  margin: 0.2rem 0 0.55rem;
+  white-space: pre-wrap;
+}
+
 .control button {
   font-size: 1.47rem;
   padding: 0.65rem 1.1rem;

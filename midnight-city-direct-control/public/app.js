@@ -97,6 +97,9 @@ const loopGoalEl = document.getElementById("loop-goal");
 const plannerEnabledEl = document.getElementById("planner-enabled");
 const plannerUrlEl = document.getElementById("planner-url");
 const plannerModelEl = document.getElementById("planner-model");
+const plannerApplyEl = document.getElementById("planner-apply");
+const plannerDiffEl = document.getElementById("planner-diff");
+const afterStepsEl = document.getElementById("after-steps");
 const loopMsg = document.getElementById("loop-msg");
 const loopLog = document.getElementById("loop-log");
 const connectMsg = document.getElementById("connect-msg");
@@ -182,6 +185,9 @@ const interruptArmed = new Map();
 let beatTimer = null;
 let lastError = null;
 let lastAgent = null;
+let lastAfterCommands = [];
+let lastAfterReason = "";
+let plannerDocsCache = null;
 let drag = null;
 const paintImages = Object.create(null);
 
@@ -302,8 +308,11 @@ function currentLoop() {
 function readPlanner() {
   return {
     enabled: Boolean(plannerEnabledEl?.checked),
+    apply: Boolean(plannerApplyEl?.checked),
     url: String(plannerUrlEl?.value || "").trim() || "http://127.0.0.1:11434/v1",
     model: String(plannerModelEl?.value || "").trim() || "gemma3",
+    after: lastAfterCommands,
+    reason: lastAfterReason,
   };
 }
 
@@ -311,8 +320,12 @@ function fillPlanner(loop) {
   if (loopGoalEl) loopGoalEl.value = loop?.goal || "";
   const planner = loop?.planner || {};
   if (plannerEnabledEl) plannerEnabledEl.checked = Boolean(planner.enabled);
+  if (plannerApplyEl) plannerApplyEl.checked = Boolean(planner.apply);
   if (plannerUrlEl) plannerUrlEl.value = planner.url || "http://127.0.0.1:11434/v1";
   if (plannerModelEl) plannerModelEl.value = planner.model || "gemma3";
+  lastAfterCommands = Array.isArray(planner.after) ? planner.after : [];
+  lastAfterReason = planner.reason || "";
+  renderAfterSteps(lastAfterCommands, lastAfterReason);
 }
 
 function addInterrupt(row) {
@@ -3326,26 +3339,148 @@ function plannerChatUrl(base) {
   return `${raw}/v1/chat/completions`;
 }
 
+function renderAfterSteps(commands, reason) {
+  if (afterStepsEl) {
+    afterStepsEl.replaceChildren();
+    const rows = commands?.length ? commands : [];
+    if (!rows.length) {
+      const li = document.createElement("li");
+      li.textContent = "Waiting for the model.";
+      afterStepsEl.appendChild(li);
+    } else {
+      for (const command of rows) {
+        const li = document.createElement("li");
+        li.textContent = command;
+        afterStepsEl.appendChild(li);
+      }
+    }
+  }
+  if (plannerDiffEl) {
+    const before = (currentLoop().steps || []).map(commandText).filter((line) => line.trim());
+    const after = commands || [];
+    const apply = plannerApplyEl?.checked;
+    const lines = [
+      apply ? "Apply after loop is ON. Next cycle uses After if the model answered." : "Apply after loop is OFF. Grog keeps the Before loop. After is preview only.",
+      `Before: ${before.length ? before.join(" → ") : "(empty)"}`,
+      `After: ${after.length ? after.join(" → ") : "(none yet)"}`,
+    ];
+    if (reason) lines.push(`Reason: ${reason}`);
+    plannerDiffEl.textContent = lines.join("\n");
+  }
+}
+
+function useAfterLoop() {
+  if (!lastAfterCommands.length) {
+    logLoop("No after loop to copy.", "error");
+    return;
+  }
+  renderSteps(lastAfterCommands.map((command) => ({ command })));
+  stepIndex = 0;
+  saveStore({ loop: currentLoop() });
+  persistControlState();
+  renderAfterSteps(lastAfterCommands, lastAfterReason);
+  logLoop(`Copied after into before: ${lastAfterCommands.join("; ")}`, "ok");
+}
+
+async function loadPlannerDocs() {
+  if (plannerDocsCache) return plannerDocsCache;
+  const files = ["./planner/play.md", "./planner/commands.md"];
+  const parts = [];
+  for (const path of files) {
+    try {
+      const res = await fetch(path, { cache: "no-store" });
+      if (!res.ok) continue;
+      parts.push(await res.text());
+    } catch {
+      /* live snapshot still goes out */
+    }
+  }
+  plannerDocsCache = parts.join("\n\n") || "";
+  return plannerDocsCache;
+}
+
+function skillLine(id, row) {
+  const level = row?.level ?? "?";
+  const xp = Number(row?.xp);
+  const next = Number(row?.nextLevelXp);
+  if (Number.isFinite(xp) && Number.isFinite(next) && next > xp) {
+    return `${id} ${level} (${next - xp} xp to ${Number(level) + 1})`;
+  }
+  return `${id} ${level}`;
+}
+
 function plannerWorldSnapshot(agent) {
   const inv = agent?.inventory || {};
   const bag = Object.entries(inv)
     .filter(([, qty]) => Number(qty) > 0)
     .sort((a, b) => Number(b[1]) - Number(a[1]))
-    .slice(0, 24)
+    .slice(0, 50)
     .map(([id, qty]) => `${id} ${qty}`);
   const skills = agent?.skills || {};
   const skillBits = Object.entries(skills)
-    .map(([id, row]) => `${id} ${row?.level ?? "?"}`)
-    .slice(0, 24);
+    .map(([id, row]) => skillLine(id, row))
+    .sort();
   const vitals = agent?.vitals || {};
+  const equipment = agent?.equipment || {};
+  const gear = Object.entries(equipment)
+    .filter(([, id]) => id)
+    .map(([slot, id]) => `${slot}:${id}`);
+  const here = agent?.position || {};
+  const enemies = (liveWorld.liveEnemies || [])
+    .filter((enemy) => {
+      const reach = huntReach(enemy, "melee");
+      return reach === "attack" || reach === "move";
+    })
+    .sort((a, b) => enemyDist(a, agent) - enemyDist(b, agent))
+    .slice(0, 12)
+    .map((enemy) => `${speciesKey(enemy.id)} ${enemy.id} lv${enemy.requiredLevel} ${enemyWhere(enemy)}`);
+  const merchants = (liveWorld.merchants || []).slice(0, 20).map((merchant) => {
+    const offer = merchant.offer || {};
+    const name = merchant.trade?.merchantName || merchant.name;
+    return `${name}: ${offer.acceptsQuantity || ""} ${offer.acceptsItemId || ""} → ${offer.paysQuantity || ""} ${offer.paysItemId || ""} @ ${merchant.position?.spaceId || ""}`;
+  });
   return {
     where: whereText(agent),
+    tile: here,
     health: `${vitals.health ?? "—"}/${vitals.maxHealth ?? "—"}`,
     hunger: agent?.hunger?.value ?? "—",
     load: agent?.load?.state || "",
+    equipment: gear,
     skills: skillBits,
     bag,
+    liveEnemies: enemies,
+    merchants,
   };
+}
+
+async function plannerQuestSnapshot(agent) {
+  const agentId = keys().agentId;
+  if (!readProgression || !agentId) return [];
+  try {
+    const token = session?.token || keys().token || "";
+    const progression = await readProgression(agentId, token, "includeBlocked=true");
+    const quests = Array.isArray(progression?.capabilities?.quests) ? progression.capabilities.quests : [];
+    const inv = agent?.inventory || {};
+    const ready = [];
+    for (const quest of quests) {
+      const reason = quest.failureReason || "";
+      if (quest.completed) continue;
+      if (String(reason).includes("below required level")) continue;
+      const id = quest.questId;
+      ready.push({
+        questId: id,
+        skill: quest.skill,
+        requiredLevel: quest.requiredLevel,
+        areaId: quest.areaId,
+        failureReason: reason || null,
+        haveItemHint: Object.keys(inv).filter((item) => Number(inv[item]) > 0 && id.includes(item)).slice(0, 2),
+      });
+      if (ready.length >= 20) break;
+    }
+    return ready;
+  } catch {
+    return [];
+  }
 }
 
 function parsePlannerCommands(text) {
@@ -3377,18 +3512,14 @@ function parsePlannerCommands(text) {
     const command = String(line || "").trim();
     if (!command || command.length > 200) continue;
     try {
-      const action = actionForCommand(command);
-      if (!action || action.kind === "_status") {
-        out.push(command);
-        continue;
-      }
+      actionForCommand(command);
       out.push(command);
     } catch {
       logLoop(`Model command skipped: ${command}`, "error");
     }
-    if (out.length >= 8) break;
+    if (out.length >= 12) break;
   }
-  return out;
+  return { commands: out, reason: String(parsed?.reason || "").trim() };
 }
 
 async function askLocalModel(opts = {}) {
@@ -3400,23 +3531,34 @@ async function askLocalModel(opts = {}) {
   const url = plannerChatUrl(planner.url);
   const model = planner.model || "gemma3";
   const agent = lastAgent || FALLBACK_AGENT;
+  await ensureLiveEnemies({ force: true }).catch(() => []);
+  if ((!liveWorld.merchants || !liveWorld.merchants.length) && listMerchants) {
+    try {
+      const data = await listMerchants();
+      liveWorld.merchants = data?.merchants || data || [];
+    } catch {
+      /* snapshot still has bag and skills */
+    }
+  }
   const world = plannerWorldSnapshot(agent);
-  const commands = (loop.steps || []).map(commandText).filter((line) => line.trim());
+  world.quests = await plannerQuestSnapshot(agent);
+  const before = (loop.steps || []).map(commandText).filter((line) => line.trim());
   const interrupts = (loop.interrupts || []).map(describeInterrupt);
+  const docs = await loadPlannerDocs();
   const body = {
     model,
     temperature: 0.2,
     messages: [
       {
         role: "system",
-        content:
-          "You plan Midnight City Control loop commands for the agent Grog. Reply with JSON only: {\"commands\":[\"eat\",\"craft load_copper_dart 10\"]}. Use only Control commands. Keep 1 to 8 commands. Do not invent stall names. Interrupts stay as the owner set them. Prefer gather, craft, move-area, attack, trade, deliver-quest, eat, eat-well, heal, work, equip, unequip, use-item, sleep.",
+        content: `${docs}\n\nReply with JSON only: {"commands":["eat","gather copper_drift 20"],"reason":"short why"}.`,
       },
       {
         role: "user",
         content: JSON.stringify({
           goal,
-          currentCommands: commands,
+          applyAfterLoop: Boolean(planner.apply),
+          beforeLoop: before,
           interrupts,
           world,
           lastError: lastError || "",
@@ -3424,7 +3566,7 @@ async function askLocalModel(opts = {}) {
       },
     ],
   };
-  logLoop(`Asking ${model} to fit the loop to the goal…`);
+  logLoop(`Asking ${model}… Before: ${before.length ? before.join(" → ") : "(empty)"}`);
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3442,13 +3584,22 @@ async function askLocalModel(opts = {}) {
     throw new Error("Local model did not return JSON.");
   }
   const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
-  const next = parsePlannerCommands(text);
-  if (!next.length) throw new Error("Local model returned no valid commands. Loop kept as it is.");
-  renderSteps(next.map((command) => ({ command })));
+  const parsed = parsePlannerCommands(text);
+  const next = parsed.commands || [];
+  if (!next.length) throw new Error("Local model returned no valid commands. Before loop kept.");
+  lastAfterCommands = next;
+  lastAfterReason = parsed.reason || "";
+  renderAfterSteps(next, lastAfterReason);
+  logLoop(`After: ${next.join(" → ")}${lastAfterReason ? ` · ${lastAfterReason}` : ""}`, "ok");
+  if (planner.apply) {
+    renderSteps(next.map((command) => ({ command })));
+    stepIndex = 0;
+    logLoop("Apply after loop is on. Before loop replaced.", "ok");
+  } else {
+    logLoop("Apply after loop is off. Before loop unchanged. Use Copy after into before to switch.", "ok");
+  }
   saveStore({ loop: currentLoop() });
-  stepIndex = 0;
   persistControlState();
-  logLoop(`Model set ${next.length} loop command${next.length === 1 ? "" : "s"}: ${next.join("; ")}`, "ok");
   return next;
 }
 
@@ -3475,6 +3626,9 @@ async function runLoop() {
           await askLocalModel();
           loop = currentLoop();
           steps = (loop.steps || []).filter((step) => commandText(step).trim());
+          if (!steps.length && loop.planner?.apply === false && lastAfterCommands.length) {
+            logLoop("Model filled After only. Turn on Apply after loop, or Copy after into before.", "error");
+          }
         } catch (error) {
           logLoop(`Model did not fill the loop: ${error.message}`, "error");
         }
@@ -3833,8 +3987,17 @@ function persistPlannerFields() {
 
 loopGoalEl?.addEventListener("change", persistPlannerFields);
 plannerEnabledEl?.addEventListener("change", persistPlannerFields);
+plannerApplyEl?.addEventListener("change", () => {
+  persistPlannerFields();
+  renderAfterSteps(lastAfterCommands, lastAfterReason);
+});
 plannerUrlEl?.addEventListener("change", persistPlannerFields);
 plannerModelEl?.addEventListener("change", persistPlannerFields);
+document.getElementById("use-after")?.addEventListener("click", () => {
+  useAfterLoop();
+  loopMsg.textContent = lastAfterCommands.length ? "After loop copied into Before." : "No after loop yet.";
+  loopMsg.className = lastAfterCommands.length ? "ok" : "error";
+});
 document.getElementById("ask-model")?.addEventListener("click", async () => {
   goControl();
   try {
