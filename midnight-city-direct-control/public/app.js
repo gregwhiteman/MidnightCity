@@ -2364,16 +2364,27 @@ function syncRelistJobs(mine) {
   if (changed) persistControlState();
 }
 
-async function loadPublicOfferPages(itemId) {
-  if (!listPublicTradeOffers) return [];
+function offerIdOf(offer) {
+  return offer?.offerId || offer?.id || "";
+}
+
+async function loadPublicOfferPages() {
+  if (!listPublicTradeOffers) throw new Error("Listings client did not load.");
   const rows = [];
   let cursor = "";
-  for (let i = 0; i < 3; i += 1) {
-    const data = await listPublicTradeOffers(itemId || "", cursor || undefined);
-    rows.push(...offerRows(data));
-    cursor = data?.nextCursor || "";
-    if (!cursor) break;
+  let lastError = null;
+  for (let i = 0; i < 8; i += 1) {
+    try {
+      const data = await listPublicTradeOffers("", cursor || undefined);
+      rows.push(...offerRows(data));
+      cursor = data?.nextCursor || "";
+      if (!cursor) break;
+    } catch (error) {
+      lastError = error;
+      break;
+    }
   }
+  if (!rows.length && lastError) throw lastError;
   return rows;
 }
 
@@ -2383,21 +2394,31 @@ async function loadListings() {
   fillListingGiveSelect();
   fillListingWantSelect();
   if (msg) msg.textContent = "Loading listings…";
-  const receive = document.getElementById("listing-receive")?.value || "";
-  const pay = document.getElementById("listing-pay")?.value || "";
-  const itemId = receive && receive === pay ? receive : receive || pay || "";
   try {
     const [mineData, publicRows] = await Promise.all([
-      session?.token && listTradeOffers ? listTradeOffers(session, itemId).catch(() => null) : null,
-      loadPublicOfferPages(itemId).catch(() => []),
+      session?.token && listTradeOffers
+        ? listTradeOffers(session).catch((error) => {
+            logLoop(`Own offers failed: ${error.message}`, "error");
+            return null;
+          })
+        : null,
+      loadPublicOfferPages(),
     ]);
     const me = keys().agentId;
     const mine = offerRows(mineData).filter((row) => row.makerAgentId === me);
-    const byId = new Map();
+    const book = [];
+    const seen = new Set();
     for (const row of [...publicRows, ...offerRows(mineData)]) {
-      if (row?.offerId) byId.set(row.offerId, row);
+      if (me && row.makerAgentId === me) continue;
+      const id = offerIdOf(row);
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        book.push({ ...row, offerId: id });
+      } else {
+        book.push(row);
+      }
     }
-    const book = [...byId.values()].filter((row) => row.makerAgentId !== me);
     listingCache = { mine, book };
     syncRelistJobs(mine);
     fillListingBookFilters(book);
@@ -2406,11 +2427,12 @@ async function loadListings() {
     const shown = visibleBook().length;
     if (msg) {
       msg.textContent = session?.token
-        ? `${mine.length} of yours · ${shown} in the book`
-        : `${shown} in the book. Connect to post.`;
+        ? `${mine.length} of yours · ${shown} of ${book.length} in the book`
+        : `${shown} of ${book.length} in the book. Connect to post.`;
     }
   } catch (error) {
     if (msg) msg.textContent = error.message;
+    logLoop(`Listings failed: ${error.message}`, "error");
   }
 }
 
@@ -4567,8 +4589,8 @@ document.getElementById("listing-filter")?.addEventListener("submit", (event) =>
   loadListings();
 });
 document.getElementById("listing-search")?.addEventListener("input", () => renderListingBook());
-document.getElementById("listing-receive")?.addEventListener("change", () => loadListings());
-document.getElementById("listing-pay")?.addEventListener("change", () => loadListings());
+document.getElementById("listing-receive")?.addEventListener("change", () => renderListingBook());
+document.getElementById("listing-pay")?.addEventListener("change", () => renderListingBook());
 document.getElementById("listing-sort")?.addEventListener("change", () => renderListingBook());
 document.getElementById("listing-want-filter")?.addEventListener("input", () => fillListingWantSelect());
 document.getElementById("listing-give-id")?.addEventListener("change", () => {

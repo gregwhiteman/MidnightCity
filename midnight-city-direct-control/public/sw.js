@@ -1,4 +1,4 @@
-const CACHE = "grog-shell-v26";
+const CACHE = "grog-shell-v27";
 const PRECACHE = [
   "./",
   "./index.html",
