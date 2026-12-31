@@ -45,5 +45,5 @@ Use a bare `gather` only when the Goal is gathering itself, not when a craft alr
 - `unequip <slot>` — head body hands legs feet weapon ranged ammunition utility offhand
 - `use-item <itemId>`
 
-Reply with JSON only: `{"commands":["status"],"reason":"short why that matches the Goal"}`
-Keep 1 to 12 commands. Interrupts stay as the owner set them. Do not copy this status example unless the Goal asks for status.
+Reply with JSON only: `{"commands":["..."],"reason":"name the Goal skills"}`
+Keep 1 to 12 commands. Interrupts stay as the owner set them. Do not emit `status` unless the Goal asks for status.

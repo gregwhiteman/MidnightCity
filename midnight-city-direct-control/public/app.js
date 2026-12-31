@@ -3565,9 +3565,9 @@ const PLANNER_SKILLS = [
     defaults: ["gather copper_drift 20"],
   },
   {
-    id: "melee",
-    goal: /\bmelee\b/i,
-    hint: "melee → attack lv5 melee 20",
+    id: "combat",
+    goal: /\bcombat\b|\bmelee\b/i,
+    hint: "combat → attack lv5 melee 20 (Combat XP is from melee hits)",
     match: /\bmelee\b/,
     defaults: ["attack lv5 melee 20"],
   },
@@ -3588,7 +3588,7 @@ function goalSkills(goal) {
 function plannerGoalHints(goal) {
   const ids = goalSkills(goal);
   const rows = PLANNER_SKILLS.filter((skill) => ids.includes(skill.id));
-  if (!rows.length) return "No mapped skill in the Goal. Keep Before, or emit status.";
+  if (!rows.length) return "No mapped skill in the Goal. Keep Before.";
   return rows.map((skill) => skill.hint).join("\n");
 }
 
@@ -3605,6 +3605,10 @@ function filterPlannerForGoal(commands, reason, goal) {
   const kept = [];
   const dropped = [];
   for (const command of commands || []) {
+    if (/^status\b/i.test(command) && !/\bstatus\b|\bsheet\b|\blook\b/i.test(String(goal || ""))) {
+      dropped.push(command);
+      continue;
+    }
     const hit = commandSkillIds(command);
     const extra = hit.filter((id) => !wanted.includes(id));
     const needed = hit.filter((id) => wanted.includes(id));
