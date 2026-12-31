@@ -3535,6 +3535,107 @@ async function plannerQuestSnapshot(agent) {
   }
 }
 
+const PLANNER_SKILLS = [
+  {
+    id: "smithing",
+    goal: /\bsmith/i,
+    hint: "smithing → craft refine_copper_mesh 20",
+    match: /refine_copper_mesh|copper_mesh|refine_copper_|copper_ingot|copper_plate|copper_wire/,
+    defaults: ["craft refine_copper_mesh 20"],
+  },
+  {
+    id: "woodcutting",
+    goal: /woodcut/i,
+    hint: "woodcutting → craft plank 20",
+    match: /\bplank\b|tree_stand|saw_planks/,
+    defaults: ["craft plank 20"],
+  },
+  {
+    id: "ranged",
+    goal: /\branged\b/i,
+    hint: "ranged → craft load_copper_bolt 20 then attack lv5 ranged 20 (bolts req Ranged 1; darts req 21; ranged XP is from ranged hits)",
+    match: /load_copper_bolt|load_copper_dart|copper_bolt|copper_dart|copper_flechette|\branged\b/,
+    defaults: ["craft load_copper_bolt 20", "attack lv5 ranged 20"],
+  },
+  {
+    id: "mining",
+    goal: /\bmining\b/i,
+    hint: "mining → gather copper_drift 20",
+    match: /ore_vein|copper_drift|graphite_seam/,
+    defaults: ["gather copper_drift 20"],
+  },
+  {
+    id: "melee",
+    goal: /\bmelee\b/i,
+    hint: "melee → attack lv5 melee 20",
+    match: /\bmelee\b/,
+    defaults: ["attack lv5 melee 20"],
+  },
+  {
+    id: "fishing",
+    goal: /\bfishing\b/i,
+    hint: "fishing → gather a fish source from the snapshot",
+    match: /canal_carp|river_eel|fish_/,
+    defaults: [],
+  },
+];
+
+function goalSkills(goal) {
+  const text = String(goal || "");
+  return PLANNER_SKILLS.filter((skill) => skill.goal.test(text)).map((skill) => skill.id);
+}
+
+function plannerGoalHints(goal) {
+  const ids = goalSkills(goal);
+  const rows = PLANNER_SKILLS.filter((skill) => ids.includes(skill.id));
+  if (!rows.length) return "No mapped skill in the Goal. Keep Before, or emit status.";
+  return rows.map((skill) => skill.hint).join("\n");
+}
+
+function commandSkillIds(command) {
+  const text = String(command || "").toLowerCase();
+  return PLANNER_SKILLS.filter((skill) => skill.match.test(text)).map((skill) => skill.id);
+}
+
+function filterPlannerForGoal(commands, reason, goal) {
+  const wanted = goalSkills(goal);
+  if (!wanted.length) {
+    return { commands: commands || [], reason: String(reason || "").trim(), dropped: [], added: [] };
+  }
+  const kept = [];
+  const dropped = [];
+  for (const command of commands || []) {
+    const hit = commandSkillIds(command);
+    const extra = hit.filter((id) => !wanted.includes(id));
+    const needed = hit.filter((id) => wanted.includes(id));
+    if (extra.length && !needed.length) {
+      dropped.push(command);
+      continue;
+    }
+    kept.push(command);
+  }
+  const added = [];
+  for (const skill of PLANNER_SKILLS) {
+    if (!wanted.includes(skill.id) || !skill.defaults.length) continue;
+    const has = kept.some((command) => skill.match.test(String(command).toLowerCase()));
+    if (has) continue;
+    for (const command of skill.defaults) {
+      try {
+        actionForCommand(command);
+        kept.push(command);
+        added.push(command);
+      } catch {
+        /* skip bad default */
+      }
+    }
+  }
+  const named = wanted.join(" and ") || "goal";
+  const rawReason = String(reason || "").trim();
+  const offGoal = PLANNER_SKILLS.some((skill) => !wanted.includes(skill.id) && new RegExp(skill.id, "i").test(rawReason));
+  const nextReason = dropped.length || added.length || offGoal || !rawReason ? `${named} chains` : rawReason;
+  return { commands: kept, reason: nextReason, dropped, added };
+}
+
 function parsePlannerCommands(text) {
   const raw = String(text || "").trim();
   if (!raw) return [];
@@ -3614,7 +3715,7 @@ async function askLocalModel(opts = {}) {
     [
       {
         role: "system",
-        content: `${docs}\n\nCURRENT GOAL (this overrides any older goal in chat): ${goal}\nHonor every skill named in CURRENT GOAL. craft already queues gathers and input crafts. Do not list those gathers. Reply with JSON only: {"commands":["status"],"reason":"short why"}.`,
+        content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit commands for any other skill. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
       },
       ...chatHistory,
       { role: "user", content: userPacket },
@@ -3622,10 +3723,13 @@ async function askLocalModel(opts = {}) {
     { jsonMode: true },
   );
   const parsed = parsePlannerCommands(text);
-  const next = parsed.commands || [];
+  const filtered = filterPlannerForGoal(parsed.commands || [], parsed.reason || "", goal);
+  if (filtered.dropped.length) logLoop(`Dropped off-goal: ${filtered.dropped.join(" → ")}`);
+  if (filtered.added.length) logLoop(`Added for Goal: ${filtered.added.join(" → ")}`);
+  const next = filtered.commands;
   if (!next.length) throw new Error("Local model returned no valid commands. Before loop kept.");
   lastAfterCommands = next;
-  lastAfterReason = parsed.reason || "";
+  lastAfterReason = filtered.reason || "";
   renderAfterSteps(next, lastAfterReason);
   pushPlannerChat({
     role: "assistant",
