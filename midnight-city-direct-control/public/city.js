@@ -214,6 +214,14 @@
     });
   }
 
+  function listPublicTradeOffers(itemId, cursor) {
+    const query = new URLSearchParams();
+    if (itemId) query.set("itemId", itemId);
+    if (cursor) query.set("cursor", cursor);
+    const qs = query.toString();
+    return request(`/api/trade-offers${qs ? `?${qs}` : ""}`);
+  }
+
   function skillGet(session, path) {
     const agentId = session.agentId;
     return request(`/api/skill/agents/${encodeURIComponent(agentId)}/${path}`, {
@@ -264,6 +272,7 @@
     readStaticWorld,
     readProgression,
     listTradeOffers,
+    listPublicTradeOffers,
     isBusy,
   };
 })();

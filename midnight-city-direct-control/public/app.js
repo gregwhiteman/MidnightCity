@@ -16,6 +16,7 @@ const {
   readStaticWorld,
   readProgression,
   listTradeOffers,
+  listPublicTradeOffers,
   isBusy,
 } = window.MCITY || {};
 
@@ -198,6 +199,11 @@ let plannerDocsCache = null;
 let processRates = [];
 const PROCESS_RATE_LIMIT = 24;
 const TICK_MS = 6000;
+let listingCache = { mine: [], book: [] };
+let relistJobs = [];
+let relistTimer = null;
+let relistBusy = false;
+let pendingRelist = false;
 let drag = null;
 const paintImages = Object.create(null);
 
@@ -636,6 +642,7 @@ function persistControlState() {
     loop: currentLoop(),
     run: { running, stepIndex },
     rates: processRates,
+    relistJobs,
   });
 }
 
@@ -676,6 +683,7 @@ function restoreControlView(stored) {
     renderCraftQueue();
   }
   processRates = Array.isArray(stored?.rates) ? stored.rates.slice(0, PROCESS_RATE_LIMIT) : [];
+  relistJobs = Array.isArray(stored?.relistJobs) ? stored.relistJobs.slice(0, 5) : [];
   if (Number.isInteger(stored?.run?.stepIndex)) stepIndex = stored.run.stepIndex;
 }
 
@@ -1214,6 +1222,7 @@ async function refreshState() {
     stateError.hidden = true;
     if (fileWarn) fileWarn.hidden = true;
     renderNow(agent);
+    fillListingGiveSelect();
     setRunLabel();
     if (commandInFlight() && !inInterrupt && dueInterrupts(agent).length) {
       await honorInterrupts(keys().agentId);
@@ -2152,6 +2161,113 @@ function offerRows(data) {
   return [];
 }
 
+function offerKey(offer) {
+  return [
+    offer.giveItemId,
+    Number(offer.giveQuantity) || 0,
+    offer.wantItemId,
+    Number(offer.wantQuantity) || 0,
+  ].join(":");
+}
+
+function sameListing(a, b) {
+  return a && b && offerKey(a) === offerKey(b);
+}
+
+function inventoryEntries(agent) {
+  return Object.entries(agent?.inventory || {})
+    .map(([id, n]) => [id, Number(n) || 0])
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => itemName(a[0]).localeCompare(itemName(b[0])));
+}
+
+function catalogItemIds() {
+  const ids = new Set(Object.keys(CATALOG));
+  ids.add("crystal");
+  return [...ids].sort((a, b) => itemName(a).localeCompare(itemName(b)));
+}
+
+function fillListingGiveSelect() {
+  const sel = document.getElementById("listing-give-id");
+  if (!sel) return;
+  const prev = sel.value;
+  const rows = inventoryEntries(lastAgent);
+  sel.replaceChildren();
+  if (!rows.length) {
+    sel.append(new Option("Bag is empty", ""));
+    return;
+  }
+  for (const [id, n] of rows) {
+    sel.append(new Option(`${itemName(id)} × ${n.toLocaleString()}`, id));
+  }
+  if (prev && rows.some(([id]) => id === prev)) sel.value = prev;
+}
+
+function fillListingWantSelect() {
+  const sel = document.getElementById("listing-want-id");
+  if (!sel) return;
+  const prev = sel.value;
+  const q = String(document.getElementById("listing-want-filter")?.value || "")
+    .trim()
+    .toLowerCase();
+  sel.replaceChildren();
+  let n = 0;
+  for (const id of catalogItemIds()) {
+    const name = itemName(id);
+    if (q && !id.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue;
+    sel.append(new Option(name, id));
+    n += 1;
+    if (n > 400) break;
+  }
+  if (!sel.options.length) sel.append(new Option("No match", ""));
+  if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
+  else if ([...sel.options].some((opt) => opt.value === "crystal")) sel.value = "crystal";
+}
+
+function fillListingBookFilters(offers) {
+  const receive = document.getElementById("listing-receive");
+  const pay = document.getElementById("listing-pay");
+  const fill = (sel, key, blank) => {
+    if (!sel) return;
+    const prev = sel.value;
+    const ids = [...new Set(offers.map((row) => row[key]).filter(Boolean))].sort((a, b) =>
+      itemName(a).localeCompare(itemName(b)),
+    );
+    sel.replaceChildren(new Option(blank, ""));
+    for (const id of ids) sel.append(new Option(itemName(id), id));
+    if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
+  };
+  fill(receive, "giveItemId", "Receive any");
+  fill(pay, "wantItemId", "Pay any");
+}
+
+function listingSearchText() {
+  return String(document.getElementById("listing-search")?.value || "").trim().toLowerCase();
+}
+
+function listingMatches(offer, query, receive, pay) {
+  if (receive && offer.giveItemId !== receive) return false;
+  if (pay && offer.wantItemId !== pay) return false;
+  if (!query) return true;
+  const blob = [
+    offer.giveItemId,
+    offer.wantItemId,
+    itemName(offer.giveItemId),
+    itemName(offer.wantItemId),
+    offer.makerName,
+    offer.makerAgentId,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return blob.includes(query);
+}
+
+function listingUnitPrice(offer) {
+  const got = Number(offer.takerReceives || offer.giveQuantity) || 0;
+  const pay = Number(offer.wantQuantity) || 0;
+  return got > 0 ? pay / got : Number.POSITIVE_INFINITY;
+}
+
 function formatOffer(offer) {
   const give = `${Number(offer.giveQuantity || 0).toLocaleString()} ${itemName(offer.giveItemId)}`;
   const want = `${Number(offer.wantQuantity || 0).toLocaleString()} ${itemName(offer.wantItemId)}`;
@@ -2165,7 +2281,39 @@ function formatOffer(offer) {
   return { give, want, maker, when, mine: offer.makerAgentId === keys().agentId };
 }
 
-function renderOfferList(el, offers, emptyText) {
+function jobForOffer(offer) {
+  if (!offer) return null;
+  return (
+    relistJobs.find((job) => offer.offerId && job.offerId === offer.offerId) ||
+    relistJobs.find((job) => sameListing(job, offer)) ||
+    null
+  );
+}
+
+function upsertRelistJob(spec, offer) {
+  const job = {
+    giveItemId: spec.giveItemId,
+    giveQuantity: Number(spec.giveQuantity),
+    wantItemId: spec.wantItemId,
+    wantQuantity: Number(spec.wantQuantity),
+    offerId: offer?.offerId || spec.offerId || "",
+    expiresAtMs: Number(offer?.expiresAtMs || spec.expiresAtMs) || Date.now() + 24 * 60 * 60 * 1000,
+  };
+  relistJobs = [...relistJobs.filter((row) => !sameListing(row, job) && row.offerId !== job.offerId), job].slice(0, 5);
+  persistControlState();
+  return job;
+}
+
+function dropRelistJob(offer) {
+  relistJobs = relistJobs.filter((job) => {
+    if (offer.offerId && job.offerId === offer.offerId) return false;
+    if (sameListing(job, offer)) return false;
+    return true;
+  });
+  persistControlState();
+}
+
+function renderOfferList(el, offers, emptyText, { mine } = {}) {
   if (!el) return;
   if (!offers.length) {
     el.innerHTML = `<p class="hint">${esc(emptyText)}</p>`;
@@ -2175,35 +2323,92 @@ function renderOfferList(el, offers, emptyText) {
     .map((offer) => {
       const view = formatOffer(offer);
       const id = offer.offerId || "";
+      const relist = jobForOffer(offer);
       const action = view.mine
-        ? `<button type="button" data-listing-cancel="${esc(id)}">Cancel</button>`
+        ? `<label class="listing-relist-row"><input type="checkbox" data-listing-relist="${esc(id)}"${relist ? " checked" : ""}> Relist</label><button type="button" data-listing-cancel="${esc(id)}">Cancel</button>`
         : `<button type="button" data-listing-accept="${esc(id)}">Accept</button>`;
       return `<div class="listing-row">${itemIcon(offer.giveItemId)}<span>${esc(view.give)} for ${esc(view.want)}</span><span class="listing-meta">${esc(view.maker)}${view.when ? ` · ${esc(view.when)}` : ""}</span>${action}</div>`;
     })
     .join("");
 }
 
+function visibleBook() {
+  const query = listingSearchText();
+  const receive = document.getElementById("listing-receive")?.value || "";
+  const pay = document.getElementById("listing-pay")?.value || "";
+  const sort = document.getElementById("listing-sort")?.value || "new";
+  const rows = listingCache.book.filter((offer) => listingMatches(offer, query, receive, pay));
+  rows.sort((a, b) => {
+    if (sort === "old") return (a.createdAtMs || 0) - (b.createdAtMs || 0);
+    if (sort === "price") return listingUnitPrice(a) - listingUnitPrice(b);
+    return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+  });
+  return rows;
+}
+
+function renderListingBook() {
+  renderOfferList(document.getElementById("listings-book"), visibleBook(), "No open listings in this search.");
+}
+
+function syncRelistJobs(mine) {
+  let changed = false;
+  relistJobs = relistJobs.map((job) => {
+    const live =
+      mine.find((offer) => job.offerId && offer.offerId === job.offerId) ||
+      mine.find((offer) => sameListing(offer, job));
+    if (!live) return job;
+    if (live.offerId === job.offerId && live.expiresAtMs === job.expiresAtMs) return job;
+    changed = true;
+    return { ...job, offerId: live.offerId, expiresAtMs: live.expiresAtMs };
+  });
+  if (changed) persistControlState();
+}
+
+async function loadPublicOfferPages(itemId) {
+  if (!listPublicTradeOffers) return [];
+  const rows = [];
+  let cursor = "";
+  for (let i = 0; i < 3; i += 1) {
+    const data = await listPublicTradeOffers(itemId || "", cursor || undefined);
+    rows.push(...offerRows(data));
+    cursor = data?.nextCursor || "";
+    if (!cursor) break;
+  }
+  return rows;
+}
+
 async function loadListings() {
   const msg = document.getElementById("listings-msg");
   const mineEl = document.getElementById("listings-mine");
-  const bookEl = document.getElementById("listings-book");
-  const itemId = document.getElementById("listing-item")?.value.trim() || "";
+  fillListingGiveSelect();
+  fillListingWantSelect();
   if (msg) msg.textContent = "Loading listings…";
-  if (!session?.token) {
-    if (msg) msg.textContent = "Connect to load listings.";
-    if (mineEl) mineEl.innerHTML = "";
-    if (bookEl) bookEl.innerHTML = "";
-    return;
-  }
+  const receive = document.getElementById("listing-receive")?.value || "";
+  const pay = document.getElementById("listing-pay")?.value || "";
+  const itemId = receive && receive === pay ? receive : receive || pay || "";
   try {
-    const data = await listTradeOffers(session, itemId);
-    const rows = offerRows(data);
+    const [mineData, publicRows] = await Promise.all([
+      session?.token && listTradeOffers ? listTradeOffers(session, itemId).catch(() => null) : null,
+      loadPublicOfferPages(itemId).catch(() => []),
+    ]);
     const me = keys().agentId;
-    const mine = rows.filter((row) => row.makerAgentId === me);
-    const book = rows.filter((row) => row.makerAgentId !== me);
-    renderOfferList(mineEl, mine, "No open offers of yours.");
-    renderOfferList(bookEl, book, "No open listings in this filter.");
-    if (msg) msg.textContent = `${rows.length} offer${rows.length === 1 ? "" : "s"}.`;
+    const mine = offerRows(mineData).filter((row) => row.makerAgentId === me);
+    const byId = new Map();
+    for (const row of [...publicRows, ...offerRows(mineData)]) {
+      if (row?.offerId) byId.set(row.offerId, row);
+    }
+    const book = [...byId.values()].filter((row) => row.makerAgentId !== me);
+    listingCache = { mine, book };
+    syncRelistJobs(mine);
+    fillListingBookFilters(book);
+    renderOfferList(mineEl, mine, "No open offers of yours.", { mine: true });
+    renderListingBook();
+    const shown = visibleBook().length;
+    if (msg) {
+      msg.textContent = session?.token
+        ? `${mine.length} of yours · ${shown} in the book`
+        : `${shown} in the book. Connect to post.`;
+    }
   } catch (error) {
     if (msg) msg.textContent = error.message;
   }
@@ -2217,7 +2422,61 @@ async function runListingCommand(command) {
     await loadListings();
   } catch (error) {
     if (msg) msg.textContent = error.message;
+    await loadListings().catch(() => {});
   }
+}
+
+function listingFormSpec() {
+  return {
+    giveItemId: document.getElementById("listing-give-id")?.value.trim() || "",
+    giveQuantity: document.getElementById("listing-give-qty")?.value.trim() || "",
+    wantItemId: document.getElementById("listing-want-id")?.value.trim() || "",
+    wantQuantity: document.getElementById("listing-want-qty")?.value.trim() || "",
+  };
+}
+
+async function tickRelist() {
+  if (relistBusy || !relistJobs.length || !session?.token || commandInFlight()) return;
+  const mine = listingCache.mine || [];
+  if (mine.length >= 5) return;
+  const due = relistJobs.find((job) => {
+    const live =
+      mine.find((offer) => job.offerId && offer.offerId === job.offerId) ||
+      mine.find((offer) => sameListing(offer, job));
+    if (live) return false;
+    return Date.now() >= Number(job.expiresAtMs || 0);
+  });
+  if (!due) return;
+  const have = Number(lastAgent?.inventory?.[due.giveItemId] || 0);
+  if (have < Number(due.giveQuantity)) {
+    logLoop(`Relist skipped: bag has ${have} ${due.giveItemId}.`, "error");
+    return;
+  }
+  relistBusy = true;
+  pendingRelist = true;
+  try {
+    logLoop(
+      `Relist ${due.giveQuantity} ${due.giveItemId} for ${due.wantQuantity} ${due.wantItemId}.`,
+      "ok",
+    );
+    await runListingCommand(
+      `offer-trade ${due.giveItemId} ${due.giveQuantity} ${due.wantItemId} ${due.wantQuantity}`,
+    );
+    const posted = listingCache.mine.find((offer) => sameListing(offer, due));
+    if (posted) upsertRelistJob(due, posted);
+  } catch (error) {
+    logLoop(`Relist failed: ${error.message}`, "error");
+  } finally {
+    pendingRelist = false;
+    relistBusy = false;
+  }
+}
+
+function startRelistWatch() {
+  if (relistTimer) return;
+  relistTimer = setInterval(() => {
+    tickRelist().catch(() => {});
+  }, 20000);
 }
 
 function currentPage() {
@@ -2253,7 +2512,11 @@ function showPage() {
           ? "Listings · Grog"
           : "Grog";
   if (page !== "control") hideCommandSuggest();
-  if (page === "listings") loadListings();
+  if (page === "listings") {
+    fillListingGiveSelect();
+    fillListingWantSelect();
+    loadListings();
+  }
 }
 
 function goControl() {
@@ -2648,6 +2911,23 @@ async function recentActionOutcome(beforeIds, action) {
         if (action.questId && payload.questId && payload.questId !== action.questId) continue;
         return { ok: true, message: `Quest completed: ${payload.questId || action.questId}.` };
       }
+      const inner = payload.kind === "peer_trade_saved" && payload.outcome ? payload.outcome : payload;
+      if (action?.kind === "offer_trade" && inner.kind === "trade_offered") {
+        return {
+          ok: true,
+          offerId: inner.offerId,
+          expiresAtMs: inner.expiresAtMs,
+          message: `Offer open: ${inner.giveQuantity || action.giveQuantity} ${inner.giveItemId || action.giveItemId} for ${inner.wantQuantity || action.wantQuantity} ${inner.wantItemId || action.wantItemId}.`,
+        };
+      }
+      if (action?.kind === "accept_trade" && (inner.kind === "peer_trade_completed" || payload.kind === "peer_trade_completed")) {
+        if (action.offerId && inner.offerId && inner.offerId !== action.offerId) continue;
+        return { ok: true, message: `Accepted ${inner.offerId || action.offerId}.` };
+      }
+      if (action?.kind === "cancel_trade" && inner.kind === "trade_offer_closed") {
+        if (action.offerId && inner.offerId && inner.offerId !== action.offerId) continue;
+        return { ok: true, message: `Cancelled ${inner.offerId || action.offerId}.` };
+      }
     }
   } catch {
     /* public agent poll still covers bag and movement */
@@ -2709,7 +2989,19 @@ function needsBagChange(action) {
     action?.kind === "gather" ||
     action?.kind === "craft" ||
     action?.kind === "trade" ||
-    action?.kind === "use_item"
+    action?.kind === "use_item" ||
+    action?.kind === "accept_trade"
+  );
+}
+
+function waitsTradeEvent(action) {
+  return (
+    action?.kind === "trade" ||
+    action?.kind === "attack" ||
+    action?.kind === "deliver_quest" ||
+    action?.kind === "offer_trade" ||
+    action?.kind === "accept_trade" ||
+    action?.kind === "cancel_trade"
   );
 }
 
@@ -2769,7 +3061,7 @@ async function waitForWorldChange(agentId, before, action) {
     const elapsed = now - started;
     const agent = await readAgent(agentId);
     lastAgent = agent;
-    if (action?.kind === "trade" || action?.kind === "attack" || action?.kind === "deliver_quest") {
+    if (waitsTradeEvent(action)) {
       const outcome = await recentActionOutcome(beforeIds, action);
       if (outcome) {
         logLoop(outcome.message, outcome.ok ? "ok" : "error");
@@ -4274,22 +4566,45 @@ document.getElementById("listing-filter")?.addEventListener("submit", (event) =>
   event.preventDefault();
   loadListings();
 });
+document.getElementById("listing-search")?.addEventListener("input", () => renderListingBook());
+document.getElementById("listing-receive")?.addEventListener("change", () => loadListings());
+document.getElementById("listing-pay")?.addEventListener("change", () => loadListings());
+document.getElementById("listing-sort")?.addEventListener("change", () => renderListingBook());
+document.getElementById("listing-want-filter")?.addEventListener("input", () => fillListingWantSelect());
+document.getElementById("listing-give-id")?.addEventListener("change", () => {
+  const id = document.getElementById("listing-give-id")?.value;
+  const have = Number(lastAgent?.inventory?.[id] || 0);
+  const qty = document.getElementById("listing-give-qty");
+  if (qty && have && Number(qty.value) > have) qty.value = String(have);
+});
 document.getElementById("listing-post")?.addEventListener("submit", (event) => {
   event.preventDefault();
-  const giveId = document.getElementById("listing-give-id")?.value.trim();
-  const giveQty = document.getElementById("listing-give-qty")?.value.trim();
-  const wantId = document.getElementById("listing-want-id")?.value.trim();
-  const wantQty = document.getElementById("listing-want-qty")?.value.trim();
-  if (!giveId || !giveQty || !wantId || !wantQty) {
+  const spec = listingFormSpec();
+  if (!spec.giveItemId || !spec.giveQuantity || !spec.wantItemId || !spec.wantQuantity) {
     const msg = document.getElementById("listings-msg");
-    if (msg) msg.textContent = "Fill give item, qty, want item, and qty.";
+    if (msg) msg.textContent = "Pick give and want items, and both quantities.";
     return;
   }
-  runListingCommand(`offer-trade ${giveId} ${giveQty} ${wantId} ${wantQty}`);
+  const relist = Boolean(document.getElementById("listing-relist")?.checked);
+  pendingRelist = relist;
+  runListingCommand(
+    `offer-trade ${spec.giveItemId} ${spec.giveQuantity} ${spec.wantItemId} ${spec.wantQuantity}`,
+  ).then(() => {
+    if (!relist) return;
+    const posted = listingCache.mine.find((offer) => sameListing(offer, spec));
+    upsertRelistJob(spec, posted);
+    renderOfferList(document.getElementById("listings-mine"), listingCache.mine, "No open offers of yours.", {
+      mine: true,
+    });
+  }).finally(() => {
+    pendingRelist = false;
+  });
 });
 document.getElementById("page-listings")?.addEventListener("click", (event) => {
   const cancel = event.target.closest("[data-listing-cancel]");
   if (cancel?.dataset.listingCancel) {
+    const offer = listingCache.mine.find((row) => row.offerId === cancel.dataset.listingCancel);
+    if (offer) dropRelistJob(offer);
     runListingCommand(`cancel-trade ${cancel.dataset.listingCancel}`);
     return;
   }
@@ -4297,6 +4612,14 @@ document.getElementById("page-listings")?.addEventListener("click", (event) => {
   if (accept?.dataset.listingAccept) {
     runListingCommand(`accept-trade ${accept.dataset.listingAccept}`);
   }
+});
+document.getElementById("page-listings")?.addEventListener("change", (event) => {
+  const box = event.target.closest("[data-listing-relist]");
+  if (!box) return;
+  const offer = listingCache.mine.find((row) => row.offerId === box.dataset.listingRelist);
+  if (!offer) return;
+  if (box.checked) upsertRelistJob(offer, offer);
+  else dropRelistJob(offer);
 });
 document.getElementById("open-cheat")?.addEventListener("click", openCheatSheet);
 document.getElementById("open-cheat-send")?.addEventListener("click", openCheatSheet);
@@ -4698,6 +5021,8 @@ if (!window.MCITY) {
   refreshCheatWorld();
   renderDoll(FALLBACK_AGENT);
   restoreControlView(stored);
+  fillListingWantSelect();
+  startRelistWatch();
   if (craftQueue?.status === "running" || stored.run?.running) {
     sending = Boolean(craftQueue?.status === "running");
     logLoop("Reloaded. Restored the log and queue from this browser.");

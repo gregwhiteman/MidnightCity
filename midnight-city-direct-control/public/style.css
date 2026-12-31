@@ -615,20 +615,57 @@ html[data-page="listings"] #page-inventory {
 
 .listings-filter,
 .listings-post {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(8rem, 1.3fr) 4.8rem auto minmax(8rem, 1.3fr) 4.8rem auto;
+  gap: 0.45rem 0.5rem;
+  align-items: end;
   margin: 0.75rem 0;
 }
 
-.listings-filter input,
-.listings-post input {
-  min-width: 7rem;
+.listings-filter {
+  grid-template-columns: minmax(8rem, 1.4fr) minmax(7rem, 1fr) minmax(7rem, 1fr) 7.5rem;
+}
+
+.listings-post label,
+.listings-filter label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.listings-post select,
+.listings-post input,
+.listings-filter select,
+.listings-filter input {
+  min-width: 0;
+  width: 100%;
+}
+
+.listing-want {
+  min-width: 0;
 }
 
 .listings-for {
   color: var(--muted);
+  padding-bottom: 0.45rem;
+}
+
+.listings-relist {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink);
+}
+
+.listing-relist-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.85em;
 }
 
 .listing-row {
@@ -1344,8 +1381,14 @@ button.cheat-cmd span {
     align-items: stretch;
   }
 
+  .listings-for {
+    padding-bottom: 0;
+  }
+
   .listings-filter input,
   .listings-post input,
+  .listings-post select,
+  .listings-filter select,
   .send-row input,
   .control li.step input,
   .control li.interrupt input,

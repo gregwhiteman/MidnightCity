@@ -83,21 +83,45 @@
         <button type="button" id="refresh-listings">Refresh</button>
       </div>
       <p id="listings-msg" class="hint"></p>
-      <form id="listing-filter" class="listings-filter">
-        <input id="listing-item" placeholder="item id, e.g. plank" spellcheck="false" autocomplete="off">
-        <button type="submit">Filter</button>
-      </form>
+      <h3>Create offer</h3>
       <form id="listing-post" class="listings-post">
-        <input id="listing-give-id" placeholder="give item" spellcheck="false" autocomplete="off">
-        <input id="listing-give-qty" placeholder="qty" inputmode="numeric">
+        <label>Give
+          <select id="listing-give-id"></select>
+        </label>
+        <label>Qty
+          <input id="listing-give-qty" inputmode="numeric" value="1">
+        </label>
         <span class="listings-for">for</span>
-        <input id="listing-want-id" placeholder="want item" spellcheck="false" autocomplete="off">
-        <input id="listing-want-qty" placeholder="qty" inputmode="numeric">
+        <label class="listing-want">Want
+          <input id="listing-want-filter" spellcheck="false" autocomplete="off">
+          <select id="listing-want-id"></select>
+        </label>
+        <label>Qty
+          <input id="listing-want-qty" inputmode="numeric" value="1">
+        </label>
         <button type="submit">Post</button>
+        <label class="listings-relist">
+          <input id="listing-relist" type="checkbox">
+          Relist when it expires
+        </label>
       </form>
       <h3>Your offers</h3>
       <div id="listings-mine"></div>
       <h3>Open book</h3>
+      <form id="listing-filter" class="listings-filter">
+        <input id="listing-search" placeholder="Search item or trader" spellcheck="false" autocomplete="off">
+        <select id="listing-receive">
+          <option value="">Receive any</option>
+        </select>
+        <select id="listing-pay">
+          <option value="">Pay any</option>
+        </select>
+        <select id="listing-sort">
+          <option value="new">Newest</option>
+          <option value="old">Oldest</option>
+          <option value="price">Unit price</option>
+        </select>
+      </form>
       <div id="listings-book"></div>
     </section>
   </main>
