@@ -21,23 +21,19 @@ One command per loop step. Copy the exact stall name from live merchants. Never 
 
 ## Make
 - `gather <sourceId> [count]` — count is pulls, not a node id
-- `craft <recipeId> [batches]` — queues missing gathers and input crafts
+- `craft <recipeId> [batches]` — Control expands this into a queue: gather every missing input, craft every intermediate, then the recipe. `craft plank 20` is enough for woodcutting. Do not also emit `gather tree_stand`. `craft refine_copper_mesh 20` is enough for the copper smithing chain. Do not also emit `gather copper_drift` or the ingot/plate/wire crafts.
 - `harvest <areaId> <ore|wood|crypto>`
 - `engage <areaId> <activity> [durationMs]`
 
-Useful smithing:
-- `gather copper_drift [n]` then `gather graphite_seam [n]`
-- `craft refine_copper_ingot [n]`
-- `craft refine_copper_plate [n]`
-- `craft refine_copper_wire [n]`
-- `craft refine_copper_mesh [n]` — 949 smithing XP per full chain
-- `craft load_copper_dart [batches]` — 1 wire + 1 aegis_reagent → 10 darts; 10 batches = 100 darts
-- `craft load_copper_bolt [batches]` — 1 bar + 1 reagent → 10 bolts
-- `craft smelt_metal_bar [n]`
-- `craft aegis_reagent [n]` — violet_herb + ceramic_fragment
-- `craft plank [n]` / `craft saw_planks [n]`
+Prefer one craft for a whole chain:
+- Smithing: `craft refine_copper_mesh 20`
+- Woodcutting: `craft plank 20`
+- Darts: `craft load_copper_dart 10` (10 batches = 100 darts; queues wire and reagent)
+- Bolts: `craft load_copper_bolt 10`
+- Bars: `craft smelt_metal_bar 20`
+- Reagent: `craft aegis_reagent 20`
 
-Useful gathers: `ore_vein`, `tree_stand`, `violet_herb_plot`, `arcology_refuse_dock`, `floodwall_rubble`, `basalt_cut`, `iron_gallery`
+Use a bare `gather` only when the Goal is gathering itself, not when a craft already covers it.
 
 ## Fight
 - `attack <species|enemyId|lvN> <melee|ranged> [hits]`
@@ -58,5 +54,5 @@ Useful gathers: `ore_vein`, `tree_stand`, `violet_herb_plot`, `arcology_refuse_d
 - `use-item <itemId>`
 
 Reply with JSON only:
-`{"commands":["eat","gather copper_drift 20","craft refine_copper_ingot 20"],"reason":"short why"}`
+`{"commands":["craft refine_copper_mesh 20","craft plank 20"],"reason":"smithing and woodcutting chains"}`
 Keep 1 to 12 commands. Interrupts stay as the owner set them.

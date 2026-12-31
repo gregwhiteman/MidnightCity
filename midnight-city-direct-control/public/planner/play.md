@@ -18,10 +18,11 @@ Priorities:
 1. Honor every part of the Goal. If it names two skills, the After loop must include work for both in the same cycle.
 2. Keep health above the heal interrupt and hunger below the eat interrupt.
 3. Use items Grog already holds before gathering more.
-4. Smithing XP: copper mesh chain is `gather copper_drift`, `gather graphite_seam`, then `craft refine_copper_ingot`, `refine_copper_plate`, `refine_copper_wire`, `refine_copper_mesh`. Do not stop at copper_drift.
-5. Woodcutting XP: `gather tree_stand` then `craft saw_planks` / `craft plank`. Put these in the After loop when the Goal names woodcutting.
-6. Deliver skill-ready quests that already have the item: `move-area <areaId>` then `deliver-quest <questId>`.
-7. Copy exact merchant names from the snapshot. Never invent a stall.
-8. One world action per command. Failed steps skip; the rest of the cycle continues.
+4. `craft <recipe> <n>` already gathers and crafts every missing input. Do not also list those gathers. `craft plank 20` chops logs and saws planks. `craft refine_copper_mesh 20` mines copper and graphite and runs ingot → plate → wire → mesh.
+5. Smithing Goal: one step `craft refine_copper_mesh 20` (or darts if reagent is in the bag).
+6. Woodcutting Goal: one step `craft plank 20`. Never add `gather tree_stand` next to that craft.
+7. Deliver skill-ready quests that already have the item: `move-area <areaId>` then `deliver-quest <questId>`.
+8. Copy exact merchant names from the snapshot. Never invent a stall.
+9. One world action per command. Failed steps skip; the rest of the cycle continues.
 
 Do not send crystals unless the Goal says to. Do not dump `river_eel` except as a listing if the Goal asks.

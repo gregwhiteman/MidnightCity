@@ -3625,7 +3625,7 @@ async function askLocalModel(opts = {}) {
     [
       {
         role: "system",
-        content: `${docs}\n\nHonor every skill named in the Goal in the same After loop. Reply with JSON only: {"commands":["status"],"reason":"short why"}.`,
+        content: `${docs}\n\nHonor every skill named in the Goal in the same After loop. craft already queues gathers and input crafts. craft plank 20 is the whole woodcutting job. craft refine_copper_mesh 20 is the whole copper smithing job. Do not also list those gathers. Reply with JSON only: {"commands":["craft refine_copper_mesh 20","craft plank 20"],"reason":"short why"}.`,
       },
       ...chatHistory,
       { role: "user", content: userPacket },
