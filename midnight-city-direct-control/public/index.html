@@ -135,7 +135,7 @@
     <section>
       <h2>Loop</h2>
       <label>Goal
-        <textarea id="loop-goal" rows="2" placeholder="Raise smithing. Keep Grog fed and above 90 health." spellcheck="true"></textarea>
+        <textarea id="loop-goal" rows="2" spellcheck="true"></textarea>
       </label>
       <label class="planner-check">
         <input id="planner-enabled" type="checkbox">
@@ -150,28 +150,26 @@
         </label>
         <button type="button" id="ask-model">Ask model now</button>
       </div>
-      <p class="hint">Ollama example: <code>ollama pull gemma3</code> then leave this page on the same computer. GitHub Pages on a phone cannot reach a model on your Mac.</p>
+      <label>Chat
+        <div id="model-chat" class="model-chat"></div>
+      </label>
+      <form id="model-chat-form" class="chat-row">
+        <input id="model-chat-input" spellcheck="true" autocomplete="off">
+        <button type="submit">Send</button>
+        <button type="button" id="model-chat-clear">Clear</button>
+      </form>
       <h3>Before loop</h3>
-      <p class="hint">This is what Grog runs. The model does not change it unless Apply after loop is on.</p>
       <ol id="steps"></ol>
       <h3>After loop</h3>
       <label class="planner-check">
         <input id="planner-apply" type="checkbox">
         Apply after loop
       </label>
-      <p id="planner-diff" class="hint">No model plan yet.</p>
+      <p id="planner-diff"></p>
       <ol id="after-steps"></ol>
       <p class="loop-actions">
         <button type="button" id="use-after">Copy after into before</button>
       </p>
-      <h3>Model chat</h3>
-      <p class="hint">Ask why it chose the After loop. Same model, same Goal, Before, After, and live stats. Chat stays in this browser.</p>
-      <div id="model-chat" class="model-chat"></div>
-      <form id="model-chat-form" class="chat-row">
-        <input id="model-chat-input" placeholder="Why copper_drift and no woodcutting?" spellcheck="true" autocomplete="off">
-        <button type="submit">Send</button>
-        <button type="button" id="model-chat-clear">Clear chat</button>
-      </form>
       <h3>Interrupts</h3>
       <ol id="interrupts"></ol>
       <p class="loop-actions">
@@ -185,7 +183,6 @@
     </section>
     <section>
       <h2>API key</h2>
-      <p class="hint">Saved in this browser and kept after refresh. Connect takes Grog. Toggle Connect off, or close this page, to release him.</p>
       <label>API token
         <input id="token" type="password" autocomplete="off" spellcheck="false">
       </label>

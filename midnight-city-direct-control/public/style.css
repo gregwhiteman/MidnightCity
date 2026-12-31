@@ -837,6 +837,10 @@ dialog.control::backdrop {
   margin: 0 0 1rem;
 }
 
+label .model-chat {
+  margin-top: 0.35rem;
+}
+
 .chat-row input {
   min-width: 0;
 }

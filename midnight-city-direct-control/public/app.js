@@ -3406,31 +3406,13 @@ async function postLocalModel(messages, { jsonMode } = {}) {
 function renderAfterSteps(commands, reason) {
   if (afterStepsEl) {
     afterStepsEl.replaceChildren();
-    const rows = commands?.length ? commands : [];
-    if (!rows.length) {
+    for (const command of commands || []) {
       const li = document.createElement("li");
-      li.textContent = "Waiting for the model.";
+      li.textContent = command;
       afterStepsEl.appendChild(li);
-    } else {
-      for (const command of rows) {
-        const li = document.createElement("li");
-        li.textContent = command;
-        afterStepsEl.appendChild(li);
-      }
     }
   }
-  if (plannerDiffEl) {
-    const before = (currentLoop().steps || []).map(commandText).filter((line) => line.trim());
-    const after = commands || [];
-    const apply = plannerApplyEl?.checked;
-    const lines = [
-      apply ? "Apply after loop is ON. Next cycle uses After if the model answered." : "Apply after loop is OFF. Grog keeps the Before loop. After is preview only.",
-      `Before: ${before.length ? before.join(" → ") : "(empty)"}`,
-      `After: ${after.length ? after.join(" → ") : "(none yet)"}`,
-    ];
-    if (reason) lines.push(`Reason: ${reason}`);
-    plannerDiffEl.textContent = lines.join("\n");
-  }
+  if (plannerDiffEl) plannerDiffEl.textContent = reason || "";
 }
 
 function useAfterLoop() {
