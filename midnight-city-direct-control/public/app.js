@@ -3572,9 +3572,10 @@ async function askLocalModel(opts = {}) {
   const loop = currentLoop();
   const goal = loop.goal;
   const planner = loop.planner || readPlanner();
-  if (stopping) return [];
-  if (!goal) throw new Error("Write a Goal above the loop first.");
+  if (opts.fromLoop && stopping) return [];
   const model = planner.model || "gemma3";
+  logLoop(`Asking ${model}…`);
+  if (!goal) throw new Error("Write a Goal first.");
   const agent = lastAgent || FALLBACK_AGENT;
   await ensureLiveEnemies({ force: true }).catch(() => []);
   if ((!liveWorld.merchants || !liveWorld.merchants.length) && listMerchants) {
@@ -3602,7 +3603,7 @@ async function askLocalModel(opts = {}) {
     world,
     lastError: lastError || "",
   });
-  logLoop(`Asking ${model}… Before: ${before.length ? before.join(" → ") : "(empty)"}`);
+  logLoop(`Before: ${before.length ? before.join(" → ") : "(empty)"}`);
   const { text } = await postLocalModel(
     [
       {
@@ -3658,7 +3659,7 @@ async function runLoop() {
       let steps = (loop.steps || []).filter((step) => commandText(step).trim());
       if (!steps.length && loop.planner?.enabled && loop.goal) {
         try {
-          await askLocalModel();
+          await askLocalModel({ fromLoop: true });
           loop = currentLoop();
           steps = (loop.steps || []).filter((step) => commandText(step).trim());
           if (!steps.length && loop.planner?.apply === false && lastAfterCommands.length) {
@@ -3694,7 +3695,7 @@ async function runLoop() {
         stepIndex % after.length === 0
       ) {
         try {
-          await askLocalModel();
+          await askLocalModel({ fromLoop: true });
         } catch (error) {
           logLoop(`Model left the loop unchanged: ${error.message}`, "error");
         }
@@ -4085,18 +4086,26 @@ document.getElementById("model-chat-clear")?.addEventListener("click", () => {
   renderModelChat();
   saveStore({ loop: currentLoop() });
 });
-document.getElementById("ask-model")?.addEventListener("click", async () => {
-  goControl();
-  try {
-    await askLocalModel();
-    loopMsg.textContent = "Local model updated the loop commands.";
-    loopMsg.className = "ok";
-  } catch (error) {
-    logLoop(error.message, "error");
-    loopMsg.textContent = error.message;
-    loopMsg.className = "error";
-  }
-});
+const askModelBtn = document.getElementById("ask-model");
+if (askModelBtn) {
+  askModelBtn.onclick = async () => {
+    goControl();
+    if (askModelBtn.disabled) return;
+    askModelBtn.disabled = true;
+    try {
+      await askLocalModel();
+      loopMsg.textContent = "After loop updated.";
+      loopMsg.className = "ok";
+    } catch (error) {
+      logLoop(error.message, "error");
+      loopMsg.textContent = error.message;
+      loopMsg.className = "error";
+      pushPlannerChat({ role: "assistant", kind: "assistant", content: error.message });
+    } finally {
+      askModelBtn.disabled = false;
+    }
+  };
+}
 
 if (!window.MCITY) {
   stateError.hidden = false;
