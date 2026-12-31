@@ -46,4 +46,4 @@ Use a bare `gather` only when the Goal is gathering itself, not when a craft alr
 - `use-item <itemId>`
 
 Reply with JSON only: `{"commands":["..."],"reason":"name the Goal skills"}`
-Keep 1 to 12 commands. Interrupts stay as the owner set them. Do not emit `status` unless the Goal asks for status.
+Keep 1 to 12 commands. Interrupts stay as the owner set them. Do not emit `status`, `move-area`, or the live location unless the Goal asks to travel. `attack` already walks to the enemy.

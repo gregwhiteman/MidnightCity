@@ -3597,7 +3597,34 @@ function commandSkillIds(command) {
   return PLANNER_SKILLS.filter((skill) => skill.match.test(text)).map((skill) => skill.id);
 }
 
-function filterPlannerForGoal(commands, reason, goal) {
+function craftFamily(id) {
+  return String(id || "")
+    .toLowerCase()
+    .replace(/^(refine_|load_|saw_)/, "");
+}
+
+function withBeforeQty(command, before) {
+  const m = String(command || "").match(/^craft\s+(\S+)(?:\s+(\d+))?$/i);
+  if (!m) return command;
+  const family = craftFamily(m[1]);
+  for (const line of before || []) {
+    const b = String(line).match(/^craft\s+(\S+)(?:\s+(\d+))?$/i);
+    if (!b?.[2]) continue;
+    if (craftFamily(b[1]) === family) return `craft ${m[1]} ${b[2]}`;
+  }
+  return command;
+}
+
+function plannerSupportCommand(command, goal) {
+  const text = String(command || "").trim();
+  const verb = text.split(/\s+/)[0] || "";
+  if (/^(heal|eat|eat-well)\b/i.test(text)) return true;
+  if (!verb) return false;
+  const needle = verb.replaceAll("-", "[- ]");
+  return new RegExp(`\\b${needle}\\b`, "i").test(String(goal || ""));
+}
+
+function filterPlannerForGoal(commands, reason, goal, before) {
   const wanted = goalSkills(goal);
   if (!wanted.length) {
     return { commands: commands || [], reason: String(reason || "").trim(), dropped: [], added: [] };
@@ -3612,7 +3639,11 @@ function filterPlannerForGoal(commands, reason, goal) {
     const hit = commandSkillIds(command);
     const extra = hit.filter((id) => !wanted.includes(id));
     const needed = hit.filter((id) => wanted.includes(id));
-    if (extra.length && !needed.length) {
+    if (needed.length) {
+      kept.push(withBeforeQty(command, before));
+      continue;
+    }
+    if (extra.length || !plannerSupportCommand(command, goal)) {
       dropped.push(command);
       continue;
     }
@@ -3626,8 +3657,9 @@ function filterPlannerForGoal(commands, reason, goal) {
     for (const command of skill.defaults) {
       try {
         actionForCommand(command);
-        kept.push(command);
-        added.push(command);
+        const next = withBeforeQty(command, before);
+        kept.push(next);
+        added.push(next);
       } catch {
         /* skip bad default */
       }
@@ -3719,7 +3751,7 @@ async function askLocalModel(opts = {}) {
     [
       {
         role: "system",
-        content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit commands for any other skill. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
+        content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit move-area, travel, status, or the current location. attack already walks to the enemy. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
       },
       ...chatHistory,
       { role: "user", content: userPacket },
@@ -3727,7 +3759,7 @@ async function askLocalModel(opts = {}) {
     { jsonMode: true },
   );
   const parsed = parsePlannerCommands(text);
-  const filtered = filterPlannerForGoal(parsed.commands || [], parsed.reason || "", goal);
+  const filtered = filterPlannerForGoal(parsed.commands || [], parsed.reason || "", goal, before);
   if (filtered.dropped.length) logLoop(`Dropped off-goal: ${filtered.dropped.join(" → ")}`);
   if (filtered.added.length) logLoop(`Added for Goal: ${filtered.added.join(" → ")}`);
   const next = filtered.commands;
