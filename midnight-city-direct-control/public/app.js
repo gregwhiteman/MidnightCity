@@ -195,6 +195,9 @@ let lastAfterCommands = [];
 let lastAfterReason = "";
 let plannerChat = [];
 let plannerDocsCache = null;
+let processRates = [];
+const PROCESS_RATE_LIMIT = 24;
+const TICK_MS = 6000;
 let drag = null;
 const paintImages = Object.create(null);
 
@@ -632,6 +635,7 @@ function persistControlState() {
     craftQueue,
     loop: currentLoop(),
     run: { running, stepIndex },
+    rates: processRates,
   });
 }
 
@@ -671,6 +675,7 @@ function restoreControlView(stored) {
     craftQueue = stored.craftQueue;
     renderCraftQueue();
   }
+  processRates = Array.isArray(stored?.rates) ? stored.rates.slice(0, PROCESS_RATE_LIMIT) : [];
   if (Number.isInteger(stored?.run?.stepIndex)) stepIndex = stored.run.stepIndex;
 }
 
@@ -2064,10 +2069,24 @@ async function loadStaticWorld() {
   if (!version) return null;
   const data = await readStaticWorld(version);
   const content = data?.staticWorld?.gameContent || data?.gameContent || {};
+  const recipes = Array.isArray(content.recipes) ? content.recipes : [];
+  const sources = Array.isArray(content.sources) ? content.sources : [];
+  const recipeMap = {};
+  for (const recipe of recipes) {
+    if (recipe?.id) recipeMap[recipe.id] = recipe;
+  }
+  const sourceMap = {};
+  for (const source of sources) {
+    if (source?.id) sourceMap[source.id] = source;
+  }
   staticWorldCache = {
     version,
     enemies: Array.isArray(content.enemies) ? content.enemies : [],
-    sources: Array.isArray(content.sources) ? content.sources : [],
+    sources,
+    recipes,
+    recipeMap,
+    sourceMap,
+    xpThresholds: Array.isArray(content.xpThresholds) ? content.xpThresholds : [],
   };
   return staticWorldCache;
 }
@@ -3346,6 +3365,16 @@ async function sendCommand(text, label) {
   sending = true;
   if (!running) stopping = false;
   setRunLabel();
+  const started = Date.now();
+  if (!lastAgent) {
+    try {
+      lastAgent = await readAgent(keys().agentId);
+    } catch {
+      /* time the command anyway */
+    }
+  }
+  const xpBefore = skillXpMap(lastAgent);
+  let ok = false;
   try {
     if (action.kind === "craft" && window.MCITY_CRAFT?.expandCraft) {
       const agent = await readAgent(keys().agentId);
@@ -3365,15 +3394,23 @@ async function sendCommand(text, label) {
       }
       if (plan.steps.length > 1 || !plan.unknown) {
         await ensureSession();
-        return await runCraftQueue(plan, label, command);
+        const queued = await runCraftQueue(plan, label, command);
+        ok = Boolean(queued);
+        return queued;
       }
     }
     await ensureSession();
     const outcome = await executeAction(action, label, command);
+    ok = Boolean(outcome?.ok ?? outcome);
     return outcome?.result ?? null;
   } finally {
     sending = false;
     setRunLabel();
+    try {
+      recordProcess(command, Date.now() - started, xpBefore, lastAgent, ok);
+    } catch {
+      /* keep the command path */
+    }
   }
 }
 
@@ -3537,6 +3574,263 @@ function skillLine(id, row) {
   return `${id} ${level}`;
 }
 
+function skillXpMap(agent) {
+  const out = {};
+  for (const [id, row] of Object.entries(agent?.skills || {})) {
+    const xp = Number(row?.xp);
+    if (Number.isFinite(xp)) out[id] = xp;
+  }
+  return out;
+}
+
+function xpDelta(before, after) {
+  const out = {};
+  for (const id of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
+    const n = (after?.[id] || 0) - (before?.[id] || 0);
+    if (n) out[id] = n;
+  }
+  return out;
+}
+
+function formatDuration(ms) {
+  const s = Math.max(0, Math.round(Number(ms) / 1000));
+  if (s < 90) return `${s}s`;
+  const m = s / 60;
+  if (m < 90) return `${Math.round(m)}m`;
+  return `${(m / 60).toFixed(1)}h`;
+}
+
+function xpPerMinute(xp, ms) {
+  if (!ms || ms < 1000) return 0;
+  return Math.round((Number(xp) * 60000) / ms);
+}
+
+function commandFamily(command) {
+  try {
+    const action = actionForCommand(command);
+    if (action.kind === "craft") return `craft ${action.recipeId}`;
+    if (action.kind === "gather") return `gather ${action.sourceId}`;
+    if (action.kind === "attack") return `attack ${action.style || "melee"}`;
+    return action.kind;
+  } catch {
+    return String(command || "").trim().split(/\s+/).slice(0, 2).join(" ");
+  }
+}
+
+function recipeDef(id) {
+  const raw = String(id || "");
+  const resolved = window.MCITY_CRAFT?.resolveRecipe?.(raw);
+  const key = resolved?.id || RECIPE_ALIASES[raw] || raw;
+  return staticWorldCache?.recipeMap?.[key] || staticWorldCache?.recipeMap?.[raw] || null;
+}
+
+function sourceDef(id) {
+  return staticWorldCache?.sourceMap?.[id] || null;
+}
+
+function xpToLevel(skillId, targetLevel, agent) {
+  const have = Number(agent?.skills?.[skillId]?.xp);
+  const table = staticWorldCache?.xpThresholds || [];
+  const need = table[Math.max(1, Number(targetLevel)) - 1];
+  if (!Number.isFinite(have) || !Number.isFinite(need)) return null;
+  return Math.max(0, need - have);
+}
+
+function parseGoalTargets(goal) {
+  const text = String(goal || "");
+  const rows = [];
+  const specs = [
+    { id: "smithing", re: /smith\w*\s*(?:to\s*)?(\d+)/i, bare: /\bsmith/i },
+    { id: "combat", re: /(?:combat|melee)\s*(?:to\s*)?(\d+)/i, bare: /\bcombat\b|\bmelee\b/i },
+    { id: "ranged", re: /ranged\s*(?:to\s*)?(\d+)/i, bare: /\branged\b/i },
+    { id: "woodcutting", re: /woodcut\w*\s*(?:to\s*)?(\d+)/i, bare: /woodcut/i },
+    { id: "mining", re: /mining\s*(?:to\s*)?(\d+)/i, bare: /\bmining\b/i },
+    { id: "fishing", re: /fishing\s*(?:to\s*)?(\d+)/i, bare: /\bfishing\b/i },
+  ];
+  for (const spec of specs) {
+    const hit = text.match(spec.re);
+    if (hit) rows.push({ skill: spec.id, to: Number(hit[1]) });
+    else if (spec.bare.test(text)) rows.push({ skill: spec.id, to: null });
+  }
+  return rows;
+}
+
+function addXp(into, skill, xp) {
+  if (!skill || !xp) return;
+  into[skill] = (into[skill] || 0) + xp;
+}
+
+function estimateCommand(command, inventory) {
+  let action;
+  try {
+    action = actionForCommand(command);
+  } catch {
+    return { command, note: "unparsed" };
+  }
+  if (action.kind === "craft") {
+    const batches = action.batches || 1;
+    const plan = window.MCITY_CRAFT?.expandCraft?.(action.recipeId, batches, inventory || {});
+    const ticks = { forge: 0, gather: 0 };
+    const xp = {};
+    const steps = [];
+    for (const step of plan?.steps || []) {
+      if (step.kind === "craft") {
+        const rec = recipeDef(step.recipeId);
+        const n = step.batches || 1;
+        const work = Number(rec?.workTicks) || 0;
+        const gain = Number(rec?.xp) || 0;
+        ticks.forge += work * n;
+        addXp(xp, rec?.skill, gain * n);
+        steps.push(`${step.recipeId} x${n} ${work * n}t ${gain * n} ${rec?.skill || "xp"}`);
+      } else if (step.kind === "gather") {
+        const src = sourceDef(step.sourceId);
+        const n = step.pulls || 1;
+        const work = Number(src?.workTicks) || 0;
+        const gain = Number(src?.xp) || 0;
+        ticks.gather += work * n;
+        addXp(xp, src?.skill, gain * n);
+        steps.push(`${step.sourceId} x${n} ${work * n}t ${gain * n} ${src?.skill || "xp"}`);
+      }
+    }
+    if (!(plan?.steps || []).length) {
+      const rec = recipeDef(action.recipeId);
+      ticks.forge = (Number(rec?.workTicks) || 0) * batches;
+      addXp(xp, rec?.skill, (Number(rec?.xp) || 0) * batches);
+    }
+    const totalTicks = ticks.forge + ticks.gather;
+    const ms = totalTicks * TICK_MS;
+    return {
+      command,
+      minutes: Math.round((ms / 60000) * 10) / 10,
+      ticks: totalTicks,
+      xp,
+      xpPerMin: Object.fromEntries(Object.entries(xp).map(([skill, n]) => [skill, xpPerMinute(n, ms)])),
+      note: "work time only, no travel",
+      steps: steps.slice(0, 8),
+    };
+  }
+  if (action.kind === "gather") {
+    const src = sourceDef(action.sourceId);
+    const n = action.pulls || 1;
+    const work = (Number(src?.workTicks) || 0) * n;
+    const xp = {};
+    addXp(xp, src?.skill, (Number(src?.xp) || 0) * n);
+    const ms = work * TICK_MS;
+    return {
+      command,
+      minutes: Math.round((ms / 60000) * 10) / 10,
+      ticks: work,
+      xp,
+      xpPerMin: Object.fromEntries(Object.entries(xp).map(([skill, n]) => [skill, xpPerMinute(n, ms)])),
+      note: "work time only, no travel",
+    };
+  }
+  if (action.kind === "attack") {
+    return {
+      command,
+      hits: action.hits || 1,
+      style: action.style,
+      note: "combat XP is from hits and kills; use observed wall time",
+    };
+  }
+  return { command, note: action.kind };
+}
+
+function summarizeObserved(row) {
+  const xpBits = Object.entries(row.xp || {})
+    .filter(([, n]) => n)
+    .map(([skill, n]) => `${skill} +${n} (${xpPerMinute(n, row.ms)}/min)`);
+  return `${row.command}: ${formatDuration(row.ms)}${xpBits.length ? `, ${xpBits.join(", ")}` : ", 0 xp"}`;
+}
+
+function recordProcess(command, ms, xpBefore, agentAfter, ok) {
+  const xp = xpDelta(xpBefore, skillXpMap(agentAfter));
+  const row = {
+    command: String(command || "").trim(),
+    family: commandFamily(command),
+    ms: Math.max(0, Math.round(ms)),
+    xp,
+    ok: Boolean(ok),
+    at: Date.now(),
+  };
+  processRates.unshift(row);
+  processRates = processRates.slice(0, PROCESS_RATE_LIMIT);
+  persistControlState();
+  logLoop(`Timed ${summarizeObserved(row)}${ok ? "" : " · failed"}`, ok ? "ok" : "error");
+}
+
+function bestObservedBySkill() {
+  const best = {};
+  for (const row of processRates) {
+    if (!row.ms) continue;
+    if (!row.ok && !Object.values(row.xp || {}).some(Boolean)) continue;
+    for (const [skill, xp] of Object.entries(row.xp || {})) {
+      const rate = xpPerMinute(xp, row.ms);
+      if (!rate) continue;
+      if (!best[skill] || rate > best[skill].rate) best[skill] = { command: row.command, rate, ms: row.ms, xp };
+    }
+  }
+  return best;
+}
+
+function plannerRatesSnapshot(goal, before, agent) {
+  const inventory = agent?.inventory || {};
+  const targets = parseGoalTargets(goal);
+  const commands = new Set((before || []).filter(Boolean));
+  const qty = {};
+  for (const line of before || []) {
+    const m = String(line).match(/^craft\s+(\S+)(?:\s+(\d+))?$/i);
+    if (m) qty[craftFamily(m[1])] = m[2] || "1";
+  }
+  const wanted = goalSkills(goal);
+  if (wanted.includes("smithing")) {
+    const n = qty.copper_mesh || qty.refine_copper_mesh || "20";
+    commands.add(`craft refine_copper_mesh ${n}`);
+    commands.add(`craft load_copper_bolt ${qty.copper_bolt || 20}`);
+    const smith = Number(agent?.skills?.smithing?.level) || 0;
+    if (smith >= 21) commands.add("craft load_copper_dart 10");
+  }
+  if (wanted.includes("combat")) commands.add("attack lv5 melee 20");
+  if (wanted.includes("ranged")) {
+    commands.add(`craft load_copper_bolt ${qty.copper_bolt || 20}`);
+    commands.add("attack lv5 ranged 20");
+  }
+  if (wanted.includes("woodcutting")) commands.add(`craft plank ${qty.plank || qty.saw_planks || 20}`);
+  if (wanted.includes("mining")) commands.add("gather copper_drift 20");
+  const expected = [];
+  for (const command of commands) {
+    try {
+      expected.push(estimateCommand(command, inventory));
+    } catch {
+      /* skip */
+    }
+  }
+  const remaining = targets.map((row) => {
+    const level = Number(agent?.skills?.[row.skill]?.level);
+    const have = Number(agent?.skills?.[row.skill]?.xp);
+    const need = row.to ? xpToLevel(row.skill, row.to, agent) : Number(agent?.skills?.[row.skill]?.nextLevelXp) - have;
+    const best = bestObservedBySkill()[row.skill];
+    const hours = best?.rate && need > 0 ? Math.round((need / best.rate / 60) * 10) / 10 : null;
+    return {
+      skill: row.skill,
+      level: Number.isFinite(level) ? level : null,
+      target: row.to,
+      xpToTarget: Number.isFinite(need) ? Math.max(0, Math.round(need)) : null,
+      bestObserved: best ? `${best.command} ${best.rate}/min` : null,
+      hoursAtBest: hours,
+    };
+  });
+  const best = bestObservedBySkill();
+  return {
+    tickSecondsEstimate: TICK_MS / 1000,
+    remaining,
+    expected,
+    observed: processRates.slice(0, 12).map(summarizeObserved),
+    bestObservedBySkill: Object.fromEntries(Object.entries(best).map(([skill, row]) => [skill, `${row.command} ${row.rate} xp/min`])),
+    rule: "For each Goal skill pick the command with the highest observed XP per minute. If that skill has no observed row yet, use expected XP per minute. Switch away from a slower grind.",
+  };
+}
+
 function plannerWorldSnapshot(agent) {
   const inv = agent?.inventory || {};
   const bag = Object.entries(inv)
@@ -3615,8 +3909,8 @@ const PLANNER_SKILLS = [
   {
     id: "smithing",
     goal: /\bsmith/i,
-    hint: "smithing → craft refine_copper_mesh 20",
-    match: /refine_copper_mesh|copper_mesh|refine_copper_|copper_ingot|copper_plate|copper_wire/,
+    hint: "smithing → fastest smithing XP/min from rates (refine_copper_mesh, load_copper_bolt, or load_copper_dart at 21)",
+    match: /refine_copper_mesh|copper_mesh|refine_copper_|copper_ingot|copper_plate|copper_wire|load_copper_bolt|load_copper_dart|load_copper_flechette/,
     defaults: ["craft refine_copper_mesh 20"],
   },
   {
@@ -3805,9 +4099,11 @@ async function askLocalModel(opts = {}) {
       /* snapshot still has bag and skills */
     }
   }
+  await loadStaticWorld().catch(() => staticWorldCache);
   const world = plannerWorldSnapshot(agent);
   world.quests = await plannerQuestSnapshot(agent);
   const before = (loop.steps || []).map(commandText).filter((line) => line.trim());
+  const rates = plannerRatesSnapshot(goal, before, agent);
   const interrupts = (loop.interrupts || []).map(describeInterrupt);
   const docs = await loadPlannerDocs();
   const chatHistory = plannerChat
@@ -3820,6 +4116,7 @@ async function askLocalModel(opts = {}) {
     beforeLoop: before,
     interrupts,
     world,
+    rates,
     lastError: lastError || "",
   });
   logLoop(`Before: ${before.length ? before.join(" → ") : "(empty)"}`);
@@ -3827,7 +4124,7 @@ async function askLocalModel(opts = {}) {
   const messages = [
     {
       role: "system",
-      content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nDo not emit move-area, travel, status, or the current location. Do not change health or hunger interrupts. attack already walks to the enemy. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
+      content: `${docs}\n\nCURRENT GOAL: ${goal}\nAllowed for this Goal only:\n${plannerGoalHints(goal)}\nUse rates.observed XP per minute for Goal skills. If one grind was slower XP/min than another, switch. If no observed row yet, use rates.expected. Do not emit move-area, travel, status, or the current location. Do not change health or hunger interrupts. attack already walks to the enemy. craft already queues gathers. Reply with JSON only: {"commands":["..."],"reason":"name the Goal skills"}.`,
     },
     ...chatHistory,
     { role: "user", content: userPacket },
@@ -4294,8 +4591,10 @@ async function sendModelChat(text) {
   if (!question) return;
   const loop = currentLoop();
   const agent = lastAgent || FALLBACK_AGENT;
+  await loadStaticWorld().catch(() => staticWorldCache);
   const world = plannerWorldSnapshot(agent);
   const before = (loop.steps || []).map(commandText).filter((line) => line.trim());
+  const rates = plannerRatesSnapshot(readGoal(), before, agent);
   const docs = await loadPlannerDocs();
   pushPlannerChat({ role: "user", kind: "user", content: question });
   saveStore({ loop: currentLoop() });
@@ -4312,6 +4611,7 @@ async function sendModelChat(text) {
         hunger: world.hunger,
         skills: world.skills,
         bag: (world.bag || []).slice(0, 20),
+        rates,
       })}`,
     },
     ...history,
