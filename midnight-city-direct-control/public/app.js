@@ -16,9 +16,9 @@ const {
   readStaticWorld,
   readProgression,
   listTradeOffers,
-  listPublicTradeOffers,
   isBusy,
 } = window.MCITY || {};
+const OBSERVER = "https://midnight.city/observer";
 
 const GROG_ID = "user-agent-zhrdy835mmxvpgu";
 const PAINT_SLOTS = ["head", "body", "hands", "legs", "feet", "weapon"];
@@ -2368,14 +2368,39 @@ function offerIdOf(offer) {
   return offer?.offerId || offer?.id || "";
 }
 
+async function fetchPublicTradeOffers(itemId, cursor) {
+  const fromCity = window.MCITY?.listPublicTradeOffers;
+  if (typeof fromCity === "function") return fromCity(itemId, cursor);
+  const query = new URLSearchParams();
+  if (itemId) query.set("itemId", itemId);
+  if (cursor) query.set("cursor", cursor);
+  const qs = query.toString();
+  const response = await fetch(`${OBSERVER}/api/trade-offers${qs ? `?${qs}` : ""}`);
+  const text = await response.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { raw: text };
+  }
+  if (!response.ok) {
+    const detail =
+      (typeof data?.error === "string" && data.error) ||
+      data?.error?.message ||
+      data?.message ||
+      `${response.status} ${response.statusText}`;
+    throw new Error(detail);
+  }
+  return data;
+}
+
 async function loadPublicOfferPages() {
-  if (!listPublicTradeOffers) throw new Error("Listings client did not load.");
   const rows = [];
   let cursor = "";
   let lastError = null;
   for (let i = 0; i < 8; i += 1) {
     try {
-      const data = await listPublicTradeOffers("", cursor || undefined);
+      const data = await fetchPublicTradeOffers("", cursor || undefined);
       rows.push(...offerRows(data));
       cursor = data?.nextCursor || "";
       if (!cursor) break;

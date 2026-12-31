@@ -1,12 +1,12 @@
-const CACHE = "grog-shell-v27";
+const CACHE = "grog-shell-v28";
 const PRECACHE = [
   "./",
   "./index.html",
   "./style.css",
-  "./app.js",
-  "./city.js",
-  "./items.js",
-  "./recipes.js",
+  "./app.js?v=28",
+  "./city.js?v=28",
+  "./items.js?v=28",
+  "./recipes.js?v=28",
   "./planner/play.md",
   "./planner/commands.md",
   "./manifest.webmanifest",
@@ -35,6 +35,21 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin === "https://midnight.city") return;
   if (url.origin !== self.location.origin) return;
+  const live = /\.(js|css)$/.test(url.pathname) || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
+  if (live) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((hit) => hit || Promise.reject())),
+    );
+    return;
+  }
   event.respondWith(
     caches.match(request).then((hit) => {
       if (hit) return hit;
