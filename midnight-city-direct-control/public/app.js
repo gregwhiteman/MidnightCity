@@ -299,11 +299,15 @@ function readInterrupts() {
     .filter((row) => row.command && Number.isFinite(row.value));
 }
 
+function readGoal() {
+  return String(loopGoalEl?.value || "").trim();
+}
+
 function currentLoop() {
   return {
     steps: readSteps(),
     interrupts: readInterrupts(),
-    goal: String(loopGoalEl?.value || "").trim(),
+    goal: readGoal(),
     planner: readPlanner(),
   };
 }
@@ -321,7 +325,9 @@ function readPlanner() {
 }
 
 function fillPlanner(loop) {
-  if (loopGoalEl) loopGoalEl.value = loop?.goal || "";
+  if (loopGoalEl && document.activeElement !== loopGoalEl) {
+    loopGoalEl.value = loop?.goal || "";
+  }
   const planner = loop?.planner || {};
   if (plannerEnabledEl) plannerEnabledEl.checked = Boolean(planner.enabled);
   if (plannerApplyEl) plannerApplyEl.checked = Boolean(planner.apply);
@@ -3570,11 +3576,11 @@ function parsePlannerCommands(text) {
 
 async function askLocalModel(opts = {}) {
   const loop = currentLoop();
-  const goal = loop.goal;
+  const goal = readGoal();
   const planner = loop.planner || readPlanner();
   if (opts.fromLoop && stopping) return [];
   const model = planner.model || "gemma3";
-  logLoop(`Asking ${model}…`);
+  logLoop(`Asking ${model}… Goal: ${goal || "(empty)"}`);
   if (!goal) throw new Error("Write a Goal first.");
   const agent = lastAgent || FALLBACK_AGENT;
   await ensureLiveEnemies({ force: true }).catch(() => []);
@@ -3592,8 +3598,8 @@ async function askLocalModel(opts = {}) {
   const interrupts = (loop.interrupts || []).map(describeInterrupt);
   const docs = await loadPlannerDocs();
   const chatHistory = plannerChat
-    .filter((row) => row.role === "user" || row.role === "assistant")
-    .slice(-8)
+    .filter((row) => row.kind !== "plan" && (row.role === "user" || row.role === "assistant"))
+    .slice(-6)
     .map((row) => ({ role: row.role, content: row.content }));
   const userPacket = JSON.stringify({
     goal,
@@ -3608,7 +3614,7 @@ async function askLocalModel(opts = {}) {
     [
       {
         role: "system",
-        content: `${docs}\n\nHonor every skill named in the Goal in the same After loop. craft already queues gathers and input crafts. craft plank 20 is the whole woodcutting job. craft refine_copper_mesh 20 is the whole copper smithing job. Do not also list those gathers. Reply with JSON only: {"commands":["craft refine_copper_mesh 20","craft plank 20"],"reason":"short why"}.`,
+        content: `${docs}\n\nCURRENT GOAL (this overrides any older goal in chat): ${goal}\nHonor every skill named in CURRENT GOAL. craft already queues gathers and input crafts. Do not list those gathers. Reply with JSON only: {"commands":["status"],"reason":"short why"}.`,
       },
       ...chatHistory,
       { role: "user", content: userPacket },
@@ -4021,6 +4027,7 @@ function persistPlannerFields() {
   saveStore({ loop: currentLoop() });
 }
 
+loopGoalEl?.addEventListener("input", persistPlannerFields);
 loopGoalEl?.addEventListener("change", persistPlannerFields);
 plannerEnabledEl?.addEventListener("change", persistPlannerFields);
 plannerApplyEl?.addEventListener("change", () => {
@@ -4051,7 +4058,7 @@ async function sendModelChat(text) {
   const { text: reply } = await postLocalModel([
     {
       role: "system",
-      content: `${docs}\n\nYou are chatting with Grog's owner. Explain the last After loop. This chat does not run City commands. Goal: ${loop.goal || "(none)"}. Before: ${before.join(" → ") || "(empty)"}. After: ${lastAfterCommands.join(" → ") || "(none)"}. Reason: ${lastAfterReason || "(none)"}. Live: ${JSON.stringify({
+      content: `${docs}\n\nYou are chatting with Grog's owner. Explain the last After loop. This chat does not run City commands. CURRENT GOAL (overrides older goals): ${readGoal() || "(none)"}. Before: ${before.join(" → ") || "(empty)"}. After: ${lastAfterCommands.join(" → ") || "(none)"}. Reason: ${lastAfterReason || "(none)"}. Live: ${JSON.stringify({
         where: world.where,
         health: world.health,
         hunger: world.hunger,
