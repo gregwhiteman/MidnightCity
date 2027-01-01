@@ -575,7 +575,8 @@ input, select {
 }
 
 #loop-msg.ok,
-#connect-msg.ok {
+#connect-msg.ok,
+#listings-msg.ok {
   color: #8fca9a;
 }
 

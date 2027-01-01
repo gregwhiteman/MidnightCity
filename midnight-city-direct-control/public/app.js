@@ -201,6 +201,8 @@ const PROCESS_RATE_LIMIT = 24;
 const TICK_MS = 6000;
 let listingCache = { mine: [], book: [] };
 let listingReceivePicked = false;
+let listingsNotice = "";
+let listingsNoticeKind = "";
 let relistJobs = [];
 let relistTimer = null;
 let relistBusy = false;
@@ -2222,7 +2224,8 @@ function fillListingWantSelect() {
     if (n > 400) break;
   }
   if (!sel.options.length) sel.append(new Option("No match", ""));
-  if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
+  if (n === 1) sel.selectedIndex = 0;
+  else if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
   else if ([...sel.options].some((opt) => opt.value === "crystal")) sel.value = "crystal";
 }
 
@@ -2428,12 +2431,34 @@ async function loadPublicOfferPages() {
   return rows;
 }
 
-async function loadListings() {
+function listingsCountText(mineLen, shown, bookLen) {
+  return session?.token
+    ? `${mineLen} of yours · ${shown} of ${bookLen} in the book`
+    : `${shown} of ${bookLen} in the book. Connect to post.`;
+}
+
+function paintListingsMsg(fallback) {
   const msg = document.getElementById("listings-msg");
+  if (!msg) return;
+  msg.className = listingsNoticeKind === "error" ? "hint error" : listingsNoticeKind === "ok" ? "hint ok" : "hint";
+  if (listingsNotice && fallback) msg.textContent = `${listingsNotice} · ${fallback}`;
+  else msg.textContent = listingsNotice || fallback || "";
+}
+
+function setListingsNotice(text, kind) {
+  listingsNotice = String(text || "");
+  listingsNoticeKind = kind || "";
+  const shown = visibleBook().length;
+  const bookLen = listingCache.book?.length || 0;
+  const mineLen = listingCache.mine?.length || 0;
+  paintListingsMsg(bookLen || mineLen ? listingsCountText(mineLen, shown, bookLen) : "");
+}
+
+async function loadListings() {
   const mineEl = document.getElementById("listings-mine");
   fillListingGiveSelect();
   fillListingWantSelect();
-  if (msg) msg.textContent = "Loading listings…";
+  if (!listingsNotice) paintListingsMsg("Loading listings…");
   try {
     const [mineData, publicRows] = await Promise.all([
       session?.token && listTradeOffers
@@ -2445,7 +2470,14 @@ async function loadListings() {
       loadPublicOfferPages(),
     ]);
     const me = keys().agentId;
-    const mine = offerRows(mineData).filter((row) => row.makerAgentId === me);
+    const mineFromAgent = offerRows(mineData).filter((row) => row.makerAgentId === me);
+    const mineFromBook = publicRows.filter((row) => me && row.makerAgentId === me);
+    const mineById = new Map();
+    for (const row of [...mineFromAgent, ...mineFromBook]) {
+      const id = offerIdOf(row) || offerKey(row);
+      if (!mineById.has(id)) mineById.set(id, { ...row, offerId: offerIdOf(row) || row.offerId });
+    }
+    const mine = [...mineById.values()];
     const book = [];
     const seen = new Set();
     for (const row of [...publicRows, ...offerRows(mineData)]) {
@@ -2464,26 +2496,50 @@ async function loadListings() {
     fillListingBookFilters(book);
     renderOfferList(mineEl, mine, "No open offers of yours.", { mine: true });
     renderListingBook();
-    const shown = visibleBook().length;
-    if (msg) {
-      msg.textContent = session?.token
-        ? `${mine.length} of yours · ${shown} of ${book.length} in the book`
-        : `${shown} of ${book.length} in the book. Connect to post.`;
-    }
+    paintListingsMsg(listingsCountText(mine.length, visibleBook().length, book.length));
   } catch (error) {
-    if (msg) msg.textContent = error.message;
+    if (!listingsNotice) setListingsNotice(error.message, "error");
+    else paintListingsMsg(error.message);
     logLoop(`Listings failed: ${error.message}`, "error");
   }
 }
 
+function lastListingFailure() {
+  for (let i = logLines.length - 1; i >= 0; i -= 1) {
+    if (logLines[i]?.kind === "error") return logLines[i].message;
+  }
+  return "";
+}
+
 async function runListingCommand(command) {
-  const msg = document.getElementById("listings-msg");
   try {
+    if (commandInFlight()) throw new Error(`Wait until ${busyReason()}.`);
+    setListingsNotice(`Posting ${command}…`);
     await sendCommand(command, "Listings");
-    if (msg) msg.textContent = `Sent ${command}.`;
     await loadListings();
+    if (/^offer-trade\b/.test(command)) {
+      const posted = listingCache.mine.find((row) => {
+        const parts = command.split(/\s+/);
+        return sameListing(row, {
+          giveItemId: parts[1],
+          giveQuantity: parts[2],
+          wantItemId: parts[3],
+          wantQuantity: parts[4],
+        });
+      });
+      if (posted) {
+        setListingsNotice(
+          `Offer open: ${posted.giveQuantity} ${itemName(posted.giveItemId)} for ${posted.wantQuantity} ${itemName(posted.wantItemId)}.`,
+          "ok",
+        );
+      } else {
+        throw new Error(lastListingFailure() || "The City did not open that offer.");
+      }
+    } else {
+      setListingsNotice(`Sent ${command}.`, "ok");
+    }
   } catch (error) {
-    if (msg) msg.textContent = error.message;
+    setListingsNotice(error.message, "error");
     await loadListings().catch(() => {});
   }
 }
@@ -2491,9 +2547,9 @@ async function runListingCommand(command) {
 function listingFormSpec() {
   return {
     giveItemId: document.getElementById("listing-give-id")?.value.trim() || "",
-    giveQuantity: document.getElementById("listing-give-qty")?.value.trim() || "",
+    giveQuantity: Number(document.getElementById("listing-give-qty")?.value),
     wantItemId: document.getElementById("listing-want-id")?.value.trim() || "",
-    wantQuantity: document.getElementById("listing-want-qty")?.value.trim() || "",
+    wantQuantity: Number(document.getElementById("listing-want-qty")?.value),
   };
 }
 
@@ -4623,7 +4679,11 @@ async function runLoop() {
 
 window.addEventListener("hashchange", showPage);
 showPage();
-document.getElementById("refresh-listings")?.addEventListener("click", () => loadListings());
+document.getElementById("refresh-listings")?.addEventListener("click", () => {
+  listingsNotice = "";
+  listingsNoticeKind = "";
+  loadListings();
+});
 document.getElementById("listing-filter")?.addEventListener("submit", (event) => {
   event.preventDefault();
   loadListings();
@@ -4646,9 +4706,13 @@ document.getElementById("listing-give-id")?.addEventListener("change", () => {
 document.getElementById("listing-post")?.addEventListener("submit", (event) => {
   event.preventDefault();
   const spec = listingFormSpec();
-  if (!spec.giveItemId || !spec.giveQuantity || !spec.wantItemId || !spec.wantQuantity) {
-    const msg = document.getElementById("listings-msg");
-    if (msg) msg.textContent = "Pick give and want items, and both quantities.";
+  if (!spec.giveItemId || !spec.wantItemId || !Number.isInteger(spec.giveQuantity) || spec.giveQuantity < 1 || !Number.isInteger(spec.wantQuantity) || spec.wantQuantity < 1) {
+    setListingsNotice("Pick give and want items, and both quantities.", "error");
+    return;
+  }
+  const have = Number(lastAgent?.inventory?.[spec.giveItemId] || 0);
+  if (have < spec.giveQuantity) {
+    setListingsNotice(`Bag has ${have} ${itemName(spec.giveItemId)}.`, "error");
     return;
   }
   const relist = Boolean(document.getElementById("listing-relist")?.checked);

@@ -89,7 +89,7 @@
           <select id="listing-give-id"></select>
         </label>
         <label>Qty
-          <input id="listing-give-qty" inputmode="numeric" value="1">
+          <input id="listing-give-qty" type="number" min="1" step="1" inputmode="numeric" value="1">
         </label>
         <span class="listings-for">for</span>
         <label class="listing-want">Want
@@ -97,7 +97,7 @@
           <select id="listing-want-id"></select>
         </label>
         <label>Qty
-          <input id="listing-want-qty" inputmode="numeric" value="1">
+          <input id="listing-want-qty" type="number" min="1" step="1" inputmode="numeric" value="1">
         </label>
         <button type="submit">Post</button>
         <label class="listings-relist">
@@ -233,10 +233,10 @@
     <div id="cheat-body"></div>
   </dialog>
   <a id="dir-link" hidden href="https://midnightcity.directory/"></a>
-  <script src="./items.js?v=29"></script>
-  <script src="./recipes.js?v=29"></script>
-  <script src="./city.js?v=29"></script>
-  <script src="./app.js?v=29"></script>
+  <script src="./items.js?v=30"></script>
+  <script src="./recipes.js?v=30"></script>
+  <script src="./city.js?v=30"></script>
+  <script src="./app.js?v=30"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js");
