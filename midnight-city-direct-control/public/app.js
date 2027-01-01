@@ -188,6 +188,8 @@ let craftQueue = null;
 let logLines = [];
 let stepIndex = 0;
 let inInterrupt = false;
+let inListing = false;
+let pendingListings = [];
 const interruptArmed = new Map();
 let beatTimer = null;
 let lastError = null;
@@ -2511,11 +2513,55 @@ function lastListingFailure() {
   return "";
 }
 
+function flushListingQueue(error) {
+  const err = error instanceof Error ? error : new Error(String(error || "Stopped before the offer posted."));
+  while (pendingListings.length) {
+    const job = pendingListings.shift();
+    job.reject(err);
+  }
+}
+
+function enqueueListing(command) {
+  return new Promise((resolve, reject) => {
+    pendingListings.push({ command, resolve, reject });
+  });
+}
+
+async function honorListingCommands(agentId) {
+  if (inListing || inInterrupt || stopping || !pendingListings.length) return false;
+  const agent = lastAgent || (await readAgent(agentId));
+  lastAgent = agent;
+  if (isBusy(agent)) return false;
+  inListing = true;
+  let ran = false;
+  try {
+    while (pendingListings.length && !stopping) {
+      const live = lastAgent || (await readAgent(agentId));
+      lastAgent = live;
+      if (isBusy(live)) return ran;
+      const job = pendingListings[0];
+      try {
+        await ensureSession();
+        const action = actionForCommand(job.command);
+        const outcome = await executeAction(action, "Listings", job.command, { interrupt: true });
+        job.resolve(outcome);
+        ran = true;
+      } catch (error) {
+        job.reject(error);
+      }
+      pendingListings.shift();
+    }
+  } finally {
+    inListing = false;
+  }
+  return ran;
+}
+
 async function runListingCommand(command) {
   try {
-    if (commandInFlight()) throw new Error(`Wait — ${busyReason()}.`);
-    setListingsNotice(`Posting ${command}…`);
-    await sendCommand(command, "Listings");
+    setListingsNotice(commandInFlight() ? `Queued behind the current step: ${command}…` : `Posting ${command}…`);
+    if (commandInFlight()) await enqueueListing(command);
+    else await sendCommand(command, "Listings");
     await loadListings();
     if (/^offer-trade\b/.test(command)) {
       const posted = listingCache.mine.find((row) => {
@@ -3325,6 +3371,7 @@ function requestStop() {
   logLoop("Stop clicked.");
   stopping = true;
   running = false;
+  flushListingQueue("Stopped before the offer posted.");
   persistControlState();
 }
 
@@ -3822,6 +3869,9 @@ async function sendCommand(text, label) {
       /* keep the command path */
     }
   }
+  if (!running && !inListing && pendingListings.length) {
+    await honorListingCommands(keys().agentId);
+  }
 }
 
 async function waitIdle(agentId) {
@@ -3833,6 +3883,10 @@ async function waitIdle(agentId) {
     setRunLabel();
     if (!inInterrupt && dueInterrupts(agent).length) {
       await honorInterrupts(agentId);
+      continue;
+    }
+    if (!inListing && pendingListings.length && !isBusy(agent)) {
+      await honorListingCommands(agentId);
       continue;
     }
     if (!isBusy(agent)) return agent;
@@ -4660,7 +4714,14 @@ async function runLoop() {
           logLoop(`Model left the loop unchanged: ${error.message}`, "error");
         }
       }
-      await sleep(2000);
+      const pauseUntil = Date.now() + 2000;
+      while (Date.now() < pauseUntil && running && !stopping) {
+        if (pendingListings.length) {
+          await waitIdle(agentId);
+          break;
+        }
+        await sleep(250);
+      }
     }
     logLoop(stopping ? "Loop stopped." : "Loop ended.");
   } catch (error) {
@@ -4672,6 +4733,7 @@ async function runLoop() {
   } finally {
     running = false;
     stopping = false;
+    flushListingQueue("Loop ended before the offer posted.");
     persistControlState();
     setRunLabel();
   }
