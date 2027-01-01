@@ -2513,7 +2513,7 @@ function lastListingFailure() {
 
 async function runListingCommand(command) {
   try {
-    if (commandInFlight()) throw new Error(`Wait until ${busyReason()}.`);
+    if (commandInFlight()) throw new Error(`Wait — ${busyReason()}.`);
     setListingsNotice(`Posting ${command}…`);
     await sendCommand(command, "Listings");
     await loadListings();

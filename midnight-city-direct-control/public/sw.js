@@ -1,12 +1,12 @@
-const CACHE = "grog-shell-v30";
+const CACHE = "grog-shell-v31";
 const PRECACHE = [
   "./",
   "./index.html",
   "./style.css",
-  "./app.js?v=30",
-  "./city.js?v=30",
-  "./items.js?v=30",
-  "./recipes.js?v=30",
+  "./app.js?v=31",
+  "./city.js?v=31",
+  "./items.js?v=31",
+  "./recipes.js?v=31",
   "./planner/play.md",
   "./planner/commands.md",
   "./manifest.webmanifest",
