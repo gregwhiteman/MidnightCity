@@ -19,21 +19,24 @@
     const store = readJson(STORE) || {};
     const token = String(dedicated.token || store.token || "").trim();
     const agentId = String(dedicated.agentId || store.agentId || "").trim();
+    const modelKey = String(dedicated.modelKey || store.modelKey || "").trim();
     if (token && dedicated.token !== token) {
       try {
-        localStorage.setItem(KEYS_STORE, JSON.stringify({ token, agentId }));
+        localStorage.setItem(KEYS_STORE, JSON.stringify({ token, agentId, modelKey }));
       } catch {
         /* keep using STORE if this origin is full */
       }
     }
-    return { token, agentId };
+    return { token, agentId, modelKey };
   }
 
   function saveKeys(patch = {}) {
     const prev = loadKeys();
     const token = String(patch.token ?? prev.token ?? "").trim() || prev.token || "";
     const agentId = String(patch.agentId ?? prev.agentId ?? "").trim() || prev.agentId || "";
-    const keys = { token, agentId };
+    const incomingKey = typeof patch.modelKey === "string" ? patch.modelKey.trim() : patch.modelKey;
+    const modelKey = incomingKey || prev.modelKey || "";
+    const keys = { token, agentId, modelKey };
     try {
       localStorage.setItem(KEYS_STORE, JSON.stringify(keys));
     } catch {

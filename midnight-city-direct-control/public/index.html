@@ -172,10 +172,13 @@
       </label>
       <div class="planner-fields">
         <label>Local model URL
-          <input id="planner-url" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" autocomplete="off">
+          <input id="planner-url" placeholder="https://api.x.ai/v1" spellcheck="false" autocomplete="off">
         </label>
         <label>Model
-          <input id="planner-model" placeholder="gemma3" spellcheck="false" autocomplete="off">
+          <input id="planner-model" placeholder="grok-4.7" spellcheck="false" autocomplete="off">
+        </label>
+        <label>Model key
+          <input id="planner-key" type="password" autocomplete="off" spellcheck="false">
         </label>
         <button type="button" id="ask-model">Ask model now</button>
       </div>
@@ -233,10 +236,10 @@
     <div id="cheat-body"></div>
   </dialog>
   <a id="dir-link" hidden href="https://midnightcity.directory/"></a>
-  <script src="./items.js?v=32"></script>
-  <script src="./recipes.js?v=32"></script>
-  <script src="./city.js?v=32"></script>
-  <script src="./app.js?v=32"></script>
+  <script src="./items.js?v=33"></script>
+  <script src="./recipes.js?v=33"></script>
+  <script src="./city.js?v=33"></script>
+  <script src="./app.js?v=33"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js");

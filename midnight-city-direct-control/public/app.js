@@ -97,6 +97,7 @@ const interruptsEl = document.getElementById("interrupts");
 const loopGoalEl = document.getElementById("loop-goal");
 const plannerEnabledEl = document.getElementById("planner-enabled");
 const plannerUrlEl = document.getElementById("planner-url");
+const plannerKeyEl = document.getElementById("planner-key");
 const plannerModelEl = document.getElementById("planner-model");
 const plannerApplyEl = document.getElementById("planner-apply");
 const plannerDiffEl = document.getElementById("planner-diff");
@@ -215,7 +216,7 @@ const paintImages = Object.create(null);
 function storedOwnerKeys() {
   if (typeof loadKeys === "function") return loadKeys();
   const store = loadStore() || {};
-  return { token: store.token || "", agentId: store.agentId || "" };
+  return { token: store.token || "", agentId: store.agentId || "", modelKey: store.modelKey || "" };
 }
 
 function persistOwnerKeys(patch = {}) {
@@ -223,16 +224,19 @@ function persistOwnerKeys(patch = {}) {
   const token = String(patch.token ?? tokenEl.value.trim() ?? "").trim() || prev.token || "";
   const agentId =
     String(patch.agentId ?? agentIdEl.value.trim() ?? "").trim() || prev.agentId || GROG_ID;
-  if (typeof saveKeys === "function") saveKeys({ token, agentId });
-  else if (token) saveStore({ token, agentId });
-  else saveStore({ agentId });
-  return { token, agentId };
+  const modelKey =
+    String(patch.modelKey ?? plannerKeyEl?.value.trim() ?? "").trim() || prev.modelKey || "";
+  if (typeof saveKeys === "function") saveKeys({ token, agentId, modelKey });
+  else if (token) saveStore({ token, agentId, modelKey });
+  else saveStore({ agentId, modelKey });
+  return { token, agentId, modelKey };
 }
 
 function fillOwnerKeys() {
   const stored = storedOwnerKeys();
   if (tokenEl && stored.token && !tokenEl.value.trim()) tokenEl.value = stored.token;
   if (agentIdEl && !(agentIdEl.value || "").trim()) agentIdEl.value = stored.agentId || GROG_ID;
+  if (plannerKeyEl && stored.modelKey && !plannerKeyEl.value.trim()) plannerKeyEl.value = stored.modelKey;
 }
 
 function keys() {
@@ -240,6 +244,7 @@ function keys() {
   return {
     token: tokenEl.value.trim() || stored.token || "",
     agentId: agentIdEl.value.trim() || stored.agentId || GROG_ID,
+    modelKey: plannerKeyEl?.value.trim() || stored.modelKey || "",
   };
 }
 
@@ -3942,11 +3947,23 @@ function chatErrorText(status, raw) {
   return `Local model HTTP ${status}: ${detail}`;
 }
 
+function modelAuthKey() {
+  return keys().modelKey || storedOwnerKeys().modelKey || "";
+}
+
+function needsModelKey(url) {
+  return /api\.x\.ai|api\.grok\.com/i.test(String(url || ""));
+}
+
 async function postLocalModel(messages, { jsonMode, signal } = {}) {
   const planner = readPlanner();
   const url = plannerChatUrl(planner.url);
-  const model = planner.model || "gemma3";
+  const model = planner.model || "grok-4.7";
+  const key = modelAuthKey();
+  if (needsModelKey(url) && !key) throw new Error("Add a Model key from console.x.ai.");
   const body = { model, temperature: jsonMode ? 0.2 : 0.4, messages };
+  const headers = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort("timeout"), 120000);
   const onAbort = () => ac.abort(signal?.reason || "interrupt");
@@ -3957,7 +3974,7 @@ async function postLocalModel(messages, { jsonMode, signal } = {}) {
   try {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(body),
       signal: ac.signal,
     });
@@ -5096,6 +5113,11 @@ plannerApplyEl?.addEventListener("change", () => {
 });
 plannerUrlEl?.addEventListener("change", persistPlannerFields);
 plannerModelEl?.addEventListener("change", persistPlannerFields);
+plannerKeyEl?.addEventListener("change", () => persistOwnerKeys());
+plannerKeyEl?.addEventListener("paste", () => setTimeout(() => persistOwnerKeys(), 0));
+plannerKeyEl?.addEventListener("input", () => {
+  if (plannerKeyEl.value.trim()) persistOwnerKeys();
+});
 document.getElementById("use-after")?.addEventListener("click", () => {
   useAfterLoop();
   loopMsg.textContent = lastAfterCommands.length ? "After loop copied into Before." : "No after loop yet.";
