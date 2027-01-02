@@ -646,7 +646,18 @@ function sleep(ms) {
 
 const LOG_LIMIT = 200;
 
+const RELIST_STORE = "mcity-agent-control-relist";
+
+function persistRelistJobs() {
+  try {
+    localStorage.setItem(RELIST_STORE, JSON.stringify(relistJobs.slice(0, 8)));
+  } catch {
+    /* quota */
+  }
+}
+
 function persistControlState() {
+  persistRelistJobs();
   if (!saveStore) return;
   const { token, agentId } = persistOwnerKeys();
   saveStore({
@@ -698,8 +709,33 @@ function restoreControlView(stored) {
     renderCraftQueue();
   }
   processRates = Array.isArray(stored?.rates) ? stored.rates.slice(0, PROCESS_RATE_LIMIT) : [];
-  relistJobs = Array.isArray(stored?.relistJobs) ? stored.relistJobs.slice(0, 5) : [];
+  relistJobs = readStoredRelistJobs(stored);
   if (Number.isInteger(stored?.run?.stepIndex)) stepIndex = stored.run.stepIndex;
+}
+
+function readStoredRelistJobs(stored) {
+  try {
+    const raw = localStorage.getItem(RELIST_STORE);
+    if (raw != null) {
+      const dedicated = JSON.parse(raw);
+      if (Array.isArray(dedicated)) return dedicated.slice(0, 8).map(normalizeRelistJob).filter(Boolean);
+    }
+  } catch {
+    /* fall through */
+  }
+  return Array.isArray(stored?.relistJobs) ? stored.relistJobs.slice(0, 8).map(normalizeRelistJob).filter(Boolean) : [];
+}
+
+function normalizeRelistJob(job) {
+  if (!job?.giveItemId || !job?.wantItemId) return null;
+  return {
+    giveItemId: String(job.giveItemId),
+    giveQuantity: Number(job.giveQuantity) || 0,
+    wantItemId: String(job.wantItemId),
+    wantQuantity: Number(job.wantQuantity) || 0,
+    offerId: String(job.offerId || job.id || ""),
+    expiresAtMs: Number(job.expiresAtMs) || 0,
+  };
 }
 
 function storedLease() {
@@ -2311,32 +2347,47 @@ function formatOffer(offer) {
   return { give, want, maker, when, mine: offer.makerAgentId === keys().agentId };
 }
 
+function liveOfferForJob(job, mine) {
+  const id = String(job?.offerId || "");
+  return (
+    (id && mine.find((offer) => offerIdOf(offer) === id)) ||
+    mine.find((offer) => sameListing(offer, job)) ||
+    null
+  );
+}
+
 function jobForOffer(offer) {
   if (!offer) return null;
+  const id = offerIdOf(offer);
   return (
-    relistJobs.find((job) => offer.offerId && job.offerId === offer.offerId) ||
+    relistJobs.find((job) => id && String(job.offerId || "") === id) ||
     relistJobs.find((job) => sameListing(job, offer)) ||
     null
   );
 }
 
 function upsertRelistJob(spec, offer) {
-  const job = {
+  const job = normalizeRelistJob({
     giveItemId: spec.giveItemId,
-    giveQuantity: Number(spec.giveQuantity),
+    giveQuantity: spec.giveQuantity,
     wantItemId: spec.wantItemId,
-    wantQuantity: Number(spec.wantQuantity),
-    offerId: offer?.offerId || spec.offerId || "",
+    wantQuantity: spec.wantQuantity,
+    offerId: offerIdOf(offer) || spec.offerId,
     expiresAtMs: Number(offer?.expiresAtMs || spec.expiresAtMs) || Date.now() + 24 * 60 * 60 * 1000,
-  };
-  relistJobs = [...relistJobs.filter((row) => !sameListing(row, job) && row.offerId !== job.offerId), job].slice(0, 5);
+  });
+  if (!job) return null;
+  relistJobs = [...relistJobs.filter((row) => !sameListing(row, job) && String(row.offerId || "") !== job.offerId), job].slice(
+    0,
+    8,
+  );
   persistControlState();
   return job;
 }
 
 function dropRelistJob(offer) {
+  const id = offerIdOf(offer);
   relistJobs = relistJobs.filter((job) => {
-    if (offer.offerId && job.offerId === offer.offerId) return false;
+    if (id && String(job.offerId || "") === id) return false;
     if (sameListing(job, offer)) return false;
     return true;
   });
@@ -2352,10 +2403,10 @@ function renderOfferList(el, offers, emptyText, { mine } = {}) {
   el.innerHTML = offers
     .map((offer) => {
       const view = formatOffer(offer);
-      const id = offer.offerId || "";
+      const id = offerIdOf(offer) || offerKey(offer);
       const relist = jobForOffer(offer);
       const action = view.mine
-        ? `<label class="listing-relist-row"><input type="checkbox" data-listing-relist="${esc(id)}"${relist ? " checked" : ""}> Relist</label><button type="button" data-listing-cancel="${esc(id)}">Cancel</button>`
+        ? `<label class="listing-relist-row"><input type="checkbox" data-listing-relist="${esc(id)}" data-listing-key="${esc(offerKey(offer))}"${relist ? " checked" : ""}> Relist</label><button type="button" data-listing-cancel="${esc(id)}">Cancel</button>`
         : `<button type="button" data-listing-accept="${esc(id)}">Accept</button>`;
       return `<div class="listing-row">${itemIcon(offer.giveItemId)}<span>${esc(view.give)} for ${esc(view.want)}</span><span class="listing-meta">${esc(view.maker)}${view.when ? ` · ${esc(view.when)}` : ""}</span>${action}</div>`;
     })
@@ -2383,19 +2434,29 @@ function renderListingBook() {
 function syncRelistJobs(mine) {
   let changed = false;
   relistJobs = relistJobs.map((job) => {
-    const live =
-      mine.find((offer) => job.offerId && offer.offerId === job.offerId) ||
-      mine.find((offer) => sameListing(offer, job));
+    const live = liveOfferForJob(job, mine);
     if (!live) return job;
-    if (live.offerId === job.offerId && live.expiresAtMs === job.expiresAtMs) return job;
+    const nextId = offerIdOf(live);
+    const nextExp = Number(live.expiresAtMs || job.expiresAtMs) || 0;
+    if (nextId === String(job.offerId || "") && nextExp === Number(job.expiresAtMs || 0)) return job;
     changed = true;
-    return { ...job, offerId: live.offerId, expiresAtMs: live.expiresAtMs };
+    return { ...job, offerId: nextId, expiresAtMs: nextExp };
   });
   if (changed) persistControlState();
 }
 
+function findMineOffer(id, key) {
+  const want = String(id || "");
+  const wantKey = String(key || "");
+  return (
+    listingCache.mine.find((row) => offerIdOf(row) === want) ||
+    listingCache.mine.find((row) => offerKey(row) === want || offerKey(row) === wantKey) ||
+    null
+  );
+}
+
 function offerIdOf(offer) {
-  return offer?.offerId || offer?.id || "";
+  return String(offer?.offerId || offer?.id || "");
 }
 
 async function fetchPublicTradeOffers(itemId, cursor) {
@@ -2503,7 +2564,7 @@ async function loadListings() {
         book.push(row);
       }
     }
-    listingCache = { mine, book };
+    listingCache = { mine, book, mineTrusted: Boolean(session?.token && mineData !== null) };
     syncRelistJobs(mine);
     fillListingBookFilters(book);
     renderOfferList(mineEl, mine, "No open offers of yours.", { mine: true });
@@ -2610,20 +2671,41 @@ function listingFormSpec() {
 }
 
 async function tickRelist() {
-  if (relistBusy || !relistJobs.length || !session?.token || commandInFlight()) return;
+  if (relistBusy || !relistJobs.length || !session?.token) return;
+  if (!listingCache.mineTrusted) return;
   const mine = listingCache.mine || [];
-  if (mine.length >= 5) return;
-  const due = relistJobs.find((job) => {
-    const live =
-      mine.find((offer) => job.offerId && offer.offerId === job.offerId) ||
-      mine.find((offer) => sameListing(offer, job));
-    if (live) return false;
-    return Date.now() >= Number(job.expiresAtMs || 0);
-  });
-  if (!due) return;
+  const now = Date.now();
+  const kept = [];
+  let due = null;
+  let droppedSold = false;
+  for (const job of relistJobs) {
+    const live = liveOfferForJob(job, mine);
+    if (live) {
+      kept.push({
+        ...job,
+        offerId: offerIdOf(live) || job.offerId,
+        expiresAtMs: Number(live.expiresAtMs || job.expiresAtMs) || 0,
+      });
+      continue;
+    }
+    const exp = Number(job.expiresAtMs || 0);
+    if (exp && now + 120000 >= exp) {
+      if (!due) due = job;
+      kept.push(job);
+    } else {
+      droppedSold = true;
+      logLoop(`Relist stopped: ${job.giveQuantity} ${itemName(job.giveItemId)} sold or gone.`);
+    }
+  }
+  if (droppedSold || kept.length !== relistJobs.length) {
+    relistJobs = kept;
+    persistControlState();
+    renderOfferList(document.getElementById("listings-mine"), mine, "No open offers of yours.", { mine: true });
+  }
+  if (!due || mine.length >= 5) return;
   const have = Number(lastAgent?.inventory?.[due.giveItemId] || 0);
   if (have < Number(due.giveQuantity)) {
-    logLoop(`Relist skipped: bag has ${have} ${due.giveItemId}.`, "error");
+    logLoop(`Relist skipped: bag has ${have} ${itemName(due.giveItemId)}.`, "error");
     return;
   }
   relistBusy = true;
@@ -2638,6 +2720,9 @@ async function tickRelist() {
     );
     const posted = listingCache.mine.find((offer) => sameListing(offer, due));
     if (posted) upsertRelistJob(due, posted);
+    renderOfferList(document.getElementById("listings-mine"), listingCache.mine, "No open offers of yours.", {
+      mine: true,
+    });
   } catch (error) {
     logLoop(`Relist failed: ${error.message}`, "error");
   } finally {
@@ -4865,7 +4950,7 @@ document.getElementById("listing-post")?.addEventListener("submit", (event) => {
 document.getElementById("page-listings")?.addEventListener("click", (event) => {
   const cancel = event.target.closest("[data-listing-cancel]");
   if (cancel?.dataset.listingCancel) {
-    const offer = listingCache.mine.find((row) => row.offerId === cancel.dataset.listingCancel);
+    const offer = findMineOffer(cancel.dataset.listingCancel);
     if (offer) dropRelistJob(offer);
     runListingCommand(`cancel-trade ${cancel.dataset.listingCancel}`);
     return;
@@ -4878,10 +4963,16 @@ document.getElementById("page-listings")?.addEventListener("click", (event) => {
 document.getElementById("page-listings")?.addEventListener("change", (event) => {
   const box = event.target.closest("[data-listing-relist]");
   if (!box) return;
-  const offer = listingCache.mine.find((row) => row.offerId === box.dataset.listingRelist);
-  if (!offer) return;
+  const offer = findMineOffer(box.dataset.listingRelist, box.dataset.listingKey);
+  if (!offer) {
+    box.checked = false;
+    return;
+  }
   if (box.checked) upsertRelistJob(offer, offer);
   else dropRelistJob(offer);
+  renderOfferList(document.getElementById("listings-mine"), listingCache.mine, "No open offers of yours.", {
+    mine: true,
+  });
 });
 document.getElementById("open-cheat")?.addEventListener("click", openCheatSheet);
 document.getElementById("open-cheat-send")?.addEventListener("click", openCheatSheet);

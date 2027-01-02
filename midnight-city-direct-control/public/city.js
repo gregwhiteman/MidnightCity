@@ -84,6 +84,7 @@
             wearRemoved: next.wearRemoved,
             clientInstanceId: next.clientInstanceId,
             run: next.run,
+            relistJobs: next.relistJobs,
           });
         } catch {
           saveKeys({ token: next.token, agentId: next.agentId });
