@@ -98,6 +98,7 @@ const loopGoalEl = document.getElementById("loop-goal");
 const plannerEnabledEl = document.getElementById("planner-enabled");
 const plannerUrlEl = document.getElementById("planner-url");
 const plannerKeyEl = document.getElementById("planner-key");
+const plannerMaxEl = document.getElementById("planner-max");
 const plannerModelEl = document.getElementById("planner-model");
 const plannerApplyEl = document.getElementById("planner-apply");
 const plannerDiffEl = document.getElementById("planner-diff");
@@ -341,6 +342,7 @@ function readPlanner() {
     apply: Boolean(plannerApplyEl?.checked),
     url: String(plannerUrlEl?.value || "").trim() || "http://127.0.0.1:11434/v1",
     model: String(plannerModelEl?.value || "").trim() || "gemma3",
+    maxCalls: String(plannerMaxEl?.value || "").trim(),
     after: lastAfterCommands,
     reason: lastAfterReason,
     chat: plannerChat.slice(-40),
@@ -356,6 +358,9 @@ function fillPlanner(loop) {
   if (plannerApplyEl) plannerApplyEl.checked = Boolean(planner.apply);
   if (plannerUrlEl) plannerUrlEl.value = planner.url || "http://127.0.0.1:11434/v1";
   if (plannerModelEl) plannerModelEl.value = planner.model || "gemma3";
+  if (plannerMaxEl && document.activeElement !== plannerMaxEl) {
+    plannerMaxEl.value = planner.maxCalls != null && planner.maxCalls !== "" ? String(planner.maxCalls) : "8";
+  }
   lastAfterCommands = Array.isArray(planner.after) ? planner.after : [];
   lastAfterReason = planner.reason || "";
   plannerChat = Array.isArray(planner.chat) ? planner.chat : [];
@@ -3955,12 +3960,59 @@ function needsModelKey(url) {
   return /api\.x\.ai|api\.grok\.com/i.test(String(url || ""));
 }
 
+const PLANNER_CALLS_STORE = "mcity-planner-calls";
+
+function plannerDayStamp() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function plannerCallState() {
+  try {
+    const data = JSON.parse(localStorage.getItem(PLANNER_CALLS_STORE) || "{}");
+    if (data?.date === plannerDayStamp()) return { date: data.date, n: Number(data.n) || 0 };
+  } catch {
+    /* start a fresh day */
+  }
+  return { date: plannerDayStamp(), n: 0 };
+}
+
+function plannerMaxCalls() {
+  const raw = String(plannerMaxEl?.value ?? readPlanner().maxCalls ?? "").trim();
+  if (raw === "0") return 0;
+  const n = Number(raw);
+  if (Number.isInteger(n) && n > 0) return n;
+  return needsModelKey(plannerChatUrl(readPlanner().url)) ? 8 : 0;
+}
+
+function assertPlannerBudget() {
+  const max = plannerMaxCalls();
+  if (!max) return;
+  const state = plannerCallState();
+  if (state.n >= max) {
+    throw new Error(`Daily model cap reached (${state.n}/${max}). Untick After each cycle or raise Max calls / day.`);
+  }
+}
+
+function notePlannerCall() {
+  const state = plannerCallState();
+  const next = { date: plannerDayStamp(), n: state.n + 1 };
+  try {
+    localStorage.setItem(PLANNER_CALLS_STORE, JSON.stringify(next));
+  } catch {
+    /* quota */
+  }
+  const max = plannerMaxCalls();
+  if (max) logLoop(`Model call ${next.n}/${max} today.`);
+}
+
 async function postLocalModel(messages, { jsonMode, signal } = {}) {
   const planner = readPlanner();
   const url = plannerChatUrl(planner.url);
   const model = planner.model || "grok-4.7";
   const key = modelAuthKey();
   if (needsModelKey(url) && !key) throw new Error("Add a Model key from console.x.ai.");
+  assertPlannerBudget();
   const body = { model, temperature: jsonMode ? 0.2 : 0.4, messages };
   const headers = { "Content-Type": "application/json" };
   if (key) headers.Authorization = `Bearer ${key}`;
@@ -3988,6 +4040,7 @@ async function postLocalModel(messages, { jsonMode, signal } = {}) {
     }
     const text = payload.choices?.[0]?.message?.content || payload.message?.content || payload.response || "";
     if (!String(text).trim()) throw new Error("Local model returned an empty reply.");
+    notePlannerCall();
     return { model, text };
   } catch (error) {
     if (signal?.aborted) {
@@ -5113,6 +5166,7 @@ plannerApplyEl?.addEventListener("change", () => {
 });
 plannerUrlEl?.addEventListener("change", persistPlannerFields);
 plannerModelEl?.addEventListener("change", persistPlannerFields);
+plannerMaxEl?.addEventListener("change", persistPlannerFields);
 plannerKeyEl?.addEventListener("change", () => persistOwnerKeys());
 plannerKeyEl?.addEventListener("paste", () => setTimeout(() => persistOwnerKeys(), 0));
 plannerKeyEl?.addEventListener("input", () => {

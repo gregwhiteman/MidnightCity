@@ -180,6 +180,9 @@
         <label>Model key
           <input id="planner-key" type="password" autocomplete="off" spellcheck="false">
         </label>
+        <label>Max calls / day
+          <input id="planner-max" inputmode="numeric" placeholder="8" value="8">
+        </label>
         <button type="button" id="ask-model">Ask model now</button>
       </div>
       <p>Chat</p>
@@ -236,10 +239,10 @@
     <div id="cheat-body"></div>
   </dialog>
   <a id="dir-link" hidden href="https://midnightcity.directory/"></a>
-  <script src="./items.js?v=33"></script>
-  <script src="./recipes.js?v=33"></script>
-  <script src="./city.js?v=33"></script>
-  <script src="./app.js?v=33"></script>
+  <script src="./items.js?v=34"></script>
+  <script src="./recipes.js?v=34"></script>
+  <script src="./city.js?v=34"></script>
+  <script src="./app.js?v=34"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js");
